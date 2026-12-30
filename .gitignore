@@ -1,0 +1,7 @@
+# ビルドの出力と、環境ごとの設定
+/build/
+/bin_win/
+/bin_linux/
+/local.mk
+/*.cfg
+__pycache__/

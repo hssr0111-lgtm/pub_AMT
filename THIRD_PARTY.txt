@@ -1,0 +1,29 @@
+AMT が使う第三者のソフトウェア
+
+1. ソースに含まれるもの
+
+  stb_truetype.h（src_ext/）
+    Copyright (c) 2017 Sean Barrett
+    MIT License または Public Domain（ファイルの末尾に全文）
+
+  NIFSqueeze Library 2.02（src/Nifsq8.cpp、src/Nifsq8.h。改変あり）
+    Copyright (c) 1997-1998 Haruhiko Okumura
+    "This is free software. Feel free to modify/redistribute it."
+
+2. ビルドと実行に使うもの（このリポジトリには含まれない）
+
+  GDAL              MIT ほか          https://gdal.org/
+  NetCDF-C          BSD 3-Clause      https://www.unidata.ucar.edu/software/netcdf/
+  C-Blosc2          BSD 3-Clause      https://www.blosc.org/
+  libpng            libpng License    http://www.libpng.org/pub/png/libpng.html
+  zlib              zlib License      https://zlib.net/
+  PCRE2             BSD 3-Clause      https://www.pcre.org/
+  LLVM OpenMP       Apache 2.0 with LLVM Exceptions    https://openmp.llvm.org/
+
+  GDAL と NetCDF は、さらに PROJ、GEOS（LGPL）、SpatiaLite、HDF5、libcurl などを
+  使う。ビルドした実行ファイルを DLL と一緒に配布するときは、vcpkg の
+  installed/x64-windows/share/<ライブラリ名>/copyright にある、それぞれの
+  ライセンスを添える。
+
+  GDAL を poppler（GPL）つきでビルドした場合は、DLL の配布に GPL の条件が
+  加わる。docs/03_build.md の手順では使わない。

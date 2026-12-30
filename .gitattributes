@@ -1,0 +1,7 @@
+# リポジトリの中は LF にそろえる。Makefile は Windows でも LF のまま使う
+* text=auto
+Makefile text eol=lf
+*.png binary
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf

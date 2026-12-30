@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AMT 設定エディター</title>
+<!--
+	cfg_editor.html
+	AMT の設定ファイル（.cfg）をブラウザーで編集する。このファイルだけで動き、通信はしない
+	使い方: Edge か Chrome で開く。詳しくは docs/06_cfg_editor.md
+	設定のキーを増やしたときは、下の「項目の定義」（SCHEMA）に加える
+-->
+<style>
+:root {
+	--bg: #f4f5f7; --panel: #ffffff; --ink: #1c2126; --sub: #5d6771; --line: #d6dbe0; --soft: #eceff2;
+	--accent: #1c62b9; --accent-ink: #ffffff; --accent-soft: #e4eefa;
+	--err: #b3261e; --err-soft: #fbe9e7; --warn: #8a5a00; --warn-soft: #fdf3dc; --ok: #1a6b33; --ok-soft: #e3f3e7;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #15181b; --panel: #1e2226; --ink: #e8ebee; --sub: #a2acb5; --line: #3a4148; --soft: #2a2f35;
+		--accent: #7db3f2; --accent-ink: #10233a; --accent-soft: #22344a;
+		--err: #f2a099; --err-soft: #40211f; --warn: #e9c06b; --warn-soft: #3a2f17; --ok: #8fd3a4; --ok-soft: #1d3626;
+		color-scheme: dark;
+	}
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 14px/1.6 "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", system-ui, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+code, .mono { font-family: Consolas, "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.small { padding: 2px 8px; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=text], select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; min-width: 0; }
+input::placeholder { color: var(--sub); opacity: 1; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 15px; margin: 0 8px 0 0; }
+#fname { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#dirty { color: var(--warn); }
+.tabs { display: flex; gap: 4px; padding: 8px 16px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 5px 12px; }
+.tabs button[aria-selected=true] { border-bottom-color: var(--accent); font-weight: 600; }
+
+#work { flex: 1; min-height: 0; display: grid; grid-template-columns: 190px minmax(0, 1fr) 300px; }
+nav { overflow: auto; padding: 12px 8px; border-right: 1px solid var(--line); }
+nav input { width: 100%; margin-bottom: 8px; }
+nav button { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; text-align: left; padding: 5px 10px; }
+nav button[aria-current=true] { background: var(--accent-soft); font-weight: 600; }
+#main { overflow: auto; padding: 16px 20px 60px; }
+#issues { overflow: auto; padding: 14px; border-left: 1px solid var(--line); }
+#issues h2 { font-size: 14px; margin: 0 0 8px; }
+.issue { display: block; width: 100%; text-align: left; white-space: normal; margin-bottom: 8px; border: 0; border-left: 4px solid var(--warn); background: var(--warn-soft); padding: 7px 10px; overflow-wrap: anywhere; }
+.issue.err { border-left-color: var(--err); background: var(--err-soft); }
+.issue b { display: block; font-size: 12px; }
+.good { background: var(--ok-soft); color: var(--ok); padding: 8px 10px; border-radius: 6px; }
+
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; }
+.card > h2 { font-size: 15px; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.card > h2 span { color: var(--sub); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.card p { margin: 0; padding: 8px 16px; color: var(--sub); }
+.row { display: grid; grid-template-columns: minmax(170px, 240px) minmax(0, 1fr); gap: 4px 16px; padding: 9px 16px; border-top: 1px solid var(--soft); }
+.row:first-of-type { border-top: 0; }
+.row .name { overflow-wrap: anywhere; }
+.row .name code { display: block; color: var(--sub); font-size: 12px; }
+.row .help { color: var(--sub); font-size: 12.5px; }
+.row.unused { opacity: .6; }
+.row.changed, tr.changed { box-shadow: inset 3px 0 0 var(--accent); }
+.row input[type=text].wide { width: 100%; }
+.row input[type=text].num { width: 120px; }
+.row select { max-width: 100%; }
+.tag { display: inline-block; font-size: 11.5px; padding: 0 7px; border-radius: 9px; background: var(--soft); color: var(--sub); margin-left: 8px; }
+.flash { animation: flash 1.6s; }
+@keyframes flash { 0%, 50% { background: var(--accent-soft); } }
+.parts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.parts label { display: inline-flex; align-items: center; gap: 5px; }
+.parts input[type=text] { width: 74px; }
+.scroll { overflow-x: auto; padding: 0 16px 12px; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 600; font-size: 12.5px; color: var(--sub); padding: 6px 4px; white-space: nowrap; }
+td { padding: 3px 4px; vertical-align: middle; }
+td input[type=text] { width: 100%; min-width: 74px; }
+td.path input { min-width: 230px; }
+td.nm input { min-width: 120px; }
+td.val input { min-width: 118px; }
+td.key { white-space: nowrap; }
+td.key code { color: var(--sub); font-size: 12px; margin-left: 4px; }
+tr.off td { opacity: .5; }
+td.ops { white-space: nowrap; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; }
+
+#text { display: flex; flex-direction: column; min-height: 0; height: 100%; gap: 8px; }
+#text textarea { flex: 1; min-height: 300px; resize: none; white-space: pre; tab-size: 4; font-size: 13.5px; line-height: 1.5; }
+#text .bar { padding: 0; }
+#text .bar input { flex: 1 1 180px; }
+.diff { font-size: 13px; border: 1px solid var(--line); border-radius: 6px; overflow: auto; background: var(--panel); }
+.diff div { white-space: pre-wrap; overflow-wrap: anywhere; padding: 1px 10px; }
+.diff .del { background: var(--err-soft); }
+.diff .add { background: var(--ok-soft); }
+.diff .gap { color: var(--sub); background: var(--soft); }
+
+#welcome { margin: auto; max-width: 560px; padding: 32px; text-align: center; }
+#welcome p { color: var(--sub); }
+#welcome .primary { font-size: 16px; padding: 10px 26px; }
+body.drag { outline: 4px dashed var(--accent); outline-offset: -8px; }
+dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; width: min(760px, 94vw); max-height: 88vh; padding: 18px 22px; }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog h2 { font-size: 16px; margin: 0 0 10px; }
+dialog .diff { max-height: 44vh; }
+dialog .bar { justify-content: flex-end; padding: 14px 0 0; }
+#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 18px; border-radius: 8px; max-width: 90vw; z-index: 10; }
+@media (max-width: 1050px) {
+	#work { grid-template-columns: 170px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+	#issues { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); max-height: 28vh; }
+}
+@media (max-width: 680px) {
+	.row { grid-template-columns: minmax(0, 1fr); }
+	#work { grid-template-columns: 124px minmax(0, 1fr); }
+	#main { padding: 12px 10px 40px; }
+}
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; background: var(--accent-soft); } }
+</style>
+</head>
+<body>
+<header>
+	<h1>AMT 設定エディター</h1>
+	<button id="bOpen">開く</button>
+	<button id="bSave" class="primary" disabled>保存</button>
+	<button id="bSaveAs" disabled>別名で保存</button>
+	<button id="bUndo" disabled title="Ctrl+Z">元に戻す</button>
+	<button id="bRedo" disabled title="Ctrl+Y">やり直す</button>
+	<span id="fname"></span><span id="dirty" role="status"></span>
+</header>
+<div class="tabs" role="tablist" id="tabs" hidden>
+	<button role="tab" data-tab="form">項目</button>
+	<button role="tab" data-tab="text">本文</button>
+	<button role="tab" data-tab="diff">変更点</button>
+</div>
+<div id="welcome">
+	<h2>設定ファイル（.cfg）を開いてください</h2>
+	<p>「開く」で選ぶか、この画面にファイルを落とします。コメントと並び順は残し、変えた値だけを書き換えます。</p>
+	<button class="primary" id="bOpen2">ファイルを開く</button>
+	<p id="compat"></p>
+</div>
+<div id="work" hidden>
+	<nav id="nav" aria-label="項目の分類"></nav>
+	<main id="main"></main>
+	<aside id="issues" aria-label="確認が必要な点"></aside>
+</div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="alert" hidden></div>
+<input type="file" id="filePick" accept=".cfg,.ini,.txt" hidden>
+
+<script>
+"use strict";
+//=====================================================================================================================
+//	項目の定義
+//	型: b=0か1、e=選択、i=整数、f=小数、s=文字列、p=パス、t=区切りの値、m=月、x=他の表で編集
+//	既定値は AnalConfig.cpp の InitConfigCore と同じにする
+//=====================================================================================================================
+const TXTNC = [[0, "出さない"], [1, "テキスト"], [2, "NetCDF"], [3, "両方"]];
+const THIN = { min: 1, max: 1000 };
+const PT_MODE = ["CONTINUOUS", "EVAL_INTERP", "OPTIM_PARAMS"];
+const YR_MODE = ["MULTI_YEAR", "ST_NBR_EVAL"];
+const HOURS4 = ["昇温の始まり", "高温の始まり", "降温の始まり", "夜の始まり"];
+const BANDS = ["夜", "昇温", "高温", "降温"];
+const SEASONS = ["冬", "春", "夏", "秋"];
+
+function legend(sec, title, bar) {
+	const keys = [
+		["FONT_PATH", "フォントのファイル", "p", { h: "例: C:/Windows/Fonts/arial.ttf" }],
+		["FONT_HEIGHT", "文字の高さ", "i", { min: 0, max: sec === "PNG_OPT" ? 1000 : 9999, h: "画素" }],
+		["IMPOSE_X", "横の位置", "i", { min: 0, max: 99999, h: "画素。画像の外に置くと表示されない" }],
+		["IMPOSE_Y", "縦の位置", "i", { min: 0, max: 99999, h: "画素" }]];
+	if (bar) {
+		keys.push(["BAR_HIGHT", "帯の高さ", "i", { min: 0, max: 1000, h: "画素" }]);
+		keys.push(["BAR_BIN_WIDTH", "1℃（1%）の幅", "i", { min: 1, max: 100, h: "画素" }]);
+	}
+	return { sec, title, keys };
+}
+
+const SCHEMA = [
+	{ g: "ファイルの場所", secs: [
+		{ sec: "PATH", title: "入力と出力", keys: [
+			["DEM_PATH", "解析に使う DEM", "p", { req: 1 }],
+			["TERRAIN_DEM_PATH", "地形補正用の DEM", "p", { h: "地形補正をするときに必要" }],
+			["AMEDAS_PATH", "アメダスのフォルダー", "p", { req: 1, h: "最後に \\（Linux は /）を付ける" }],
+			["RESULT_PATH", "結果のフォルダー", "p", { req: 1 }],
+			["FILE_KEY", "画像と GIS の名前の先頭", "s", { req: 1, h: "ファイル名に使えない文字は _ に変わる" }],
+			["FILE_KEY_ST", "統計とログの名前の先頭", "s", { req: 1, h: "同じ場所と名前で再び実行すると、統計のテキストは追記される" }]] },
+		{ sec: "MAIN", title: "種類", keys: [["TYPE", "設定の種類", "s", { req: 1, h: "main で固定" }]] }] },
+	{ g: "実行", secs: [
+		{ sec: "RUN", title: "実行のしかたと期間", keys: [
+			["MODE", "実行モード", "e", { d: "CONTINUOUS", o: [["CONTINUOUS", "連続した期間を計算"], ["MULTI_YEAR", "複数年の決まった月を集計"], ["EVAL_INTERP", "補間方法を比べる"], ["OPTIM_PARAMS", "パラメーターを探す"], ["AREA_CHAR", "補間の難しい場所を調べる"], ["ST_NBR_EVAL", "観測点の周りを調べる"], ["VALUE_SURVEY", "内部の値の範囲を調べる（開発者用）"]] }],
+			["CONT_START", "開始の日時", "t", { d: "2000/1/1/0", n: ["年", "月", "日", "時"], modes: PT_MODE }],
+			["CONT_DUR", "期間", "t", { d: "4/0", n: ["時間", "日間"], modes: ["CONTINUOUS"], h: "日数が1以上なら日数を使い、開始は0時になる" }],
+			["MULTI_YEAR", "対象の年", "t", { d: "1979/2006", n: ["年から", "年まで"], modes: YR_MODE }],
+			["MULTI_MONTH", "対象の月", "m", { modes: YR_MODE }],
+			["DAYS", "対象の日", "s", { modes: ["ST_NBR_EVAL"], h: "/ で区切る。例 1/15" }],
+			["HOURS", "対象の時刻", "s", { modes: ["ST_NBR_EVAL"], h: "/ で区切る。例 12/22" }],
+			["EVAL_METHODS", "評価する補間方法", "s", { d: "3", modes: ["EVAL_INTERP", "OPTIM_PARAMS"], h: "番号を評価する順に / で区切る。番号は「補間」の補間方法と同じ" }]] },
+		{ sec: "RUN", title: "速さとメモリ", keys: [
+			["PARALLEL_SLICES", "同時に計算する時刻の数", "i", { d: 1, min: 1, max: 8, h: "大きいほど速く、メモリを使う" }],
+			["USE_NBR_FLOAT", "観測点の表の持ち方", "e", { d: 3, o: [[3, "全部 float"], [2, "重みだけ float"], [1, "番号の表だけ float"], [0, "全部整数（メモリが最小）"]] }],
+			["ALTW_CACHE", "標高の補正を時間帯ごとに覚える", "b", { d: 0, h: "速くなるが、メモリを使う" }]] }] },
+	{ g: "解析の種類", secs: [
+		{ sec: "EXT_ANAL", title: "行う解析", keys: [
+			["AREA_STAT", "気温統計と閾値統計", "b", { d: 0 }],
+			["AREA_HIST", "気温のヒストグラム", "b", { d: 0 }],
+			["PROB_MODE", "閾値の確率", "e", { d: 0, o: [[0, "しない"], [1, "閾値を下回る確率"], [2, "閾値以上の確率"], [3, "両方"]] }],
+			["PROB_ANNUAL", "全期間の確率も出す", "b", { d: 0, h: "メモリを使う" }],
+			["CENTROID", "等温線の重心", "b", { d: 0 }],
+			["OPT_FLOW", "気温の場の動き", "e", { d: 0, o: [[0, "しない"], [1, "勾配法"], [2, "Horn-Schunck 法"]] }]] }] },
+	{ g: "補間", secs: [
+		{ sec: "INTERP", title: "補間", keys: [
+			["METHOD", "補間方法", "e", { d: 3, o: [[0, "IDW"], [1, "RBF"], [2, "Shepard"], [3, "Barnes（標準）"], [4, "Barnes 2回"], [5, "TPS"], [6, "簡易 Kriging"], [7, "Ordinary Kriging の近似"]] }],
+			["COAST_L", "海岸からの距離で重みを下げる尺度", "f", { d: 20000, h: "m。0で使わない" }],
+			["BARNES_KAPPA_FAC", "Barnes と Kriging の広がり", "f", { d: 2, h: "大きいほど滑らか" }],
+			["BARNES_GAMMA", "Barnes 2回目の縮め方", "f", { d: 0.3 }],
+			["RBF_SIGMA", "RBF の広がり", "f", { d: 80000, h: "m" }],
+			["IDW_POWER", "Shepard のべき乗", "f", { d: 1.5, min: 0, max: 6, h: "IDW は2で固定" }]] }] },
+	{ g: "標高の補正", secs: [
+		{ sec: "LAPSE", title: "標高による気温差の補正", keys: [
+			["EST_MODE", "減率の決め方", "e", { d: 0, o: [[0, "下の表を使う（標準）"], [1, "月ごとに推定"], [2, "月と時刻ごとに推定"]] }],
+			["LAT", "緯度帯の境界", "t", { d: "33/40/999/999", n: ["帯1と2", "帯2と3", "帯3と4", "帯4と5"], h: "北緯。小さい順" }],
+			["SEASON", "季節の始まる月", "t", { d: "3/6/9", n: ["春", "夏", "秋"] }],
+			["HOUR", "時間帯の境界", "t", { n: HOURS4, h: "時。書かなければ、時間帯で分けない" }]], extra: "lapse" }] },
+	{ g: "地形の補正", secs: [
+		{ sec: "AREA_CONFIG", title: "地形による補正", keys: [
+			["TERRAIN_CORR", "補正のしかた", "e", { d: 0, o: [[0, "しない"], [1, "値を補正"], [2, "重みを補正（Barnes だけ）"]] }],
+			["TERRAIN_CORR_CLIP", "補正の幅の上限", "f", { d: 4, h: "℃" }],
+			["TERRAIN_CORR_COAST_MIN", "補正しない海岸からの距離", "f", { d: 0, h: "m。この距離より海に近い所は補正しない" }],
+			["TERRAIN_CORR_L", "重みを補正するときの尺度", "f", { d: 200, h: "小さいほど強く効く" }],
+			["SEASON", "季節の始まる月", "t", { n: ["春", "夏", "秋"], h: "書かなければ「標高の補正」と同じ" }],
+			["HOUR", "時間帯の境界", "t", { n: HOURS4, h: "時。書かなければ「標高の補正」と同じ" }]], extra: "terrain" }] },
+	{ g: "統計の出力", secs: [
+		{ sec: "TEMP_STAT", title: "気温統計", keys: [
+			["HOUR_OUT", "時別", "e", { d: 1, o: TXTNC }], ["DAY_OUT", "日別", "b", { d: 1 }], ["MONTH_OUT", "月別", "b", { d: 1 }], ["TOTAL_OUT", "全期間", "b", { d: 1 }],
+			["NUM_DEC", "小数の桁数", "i", { d: 1, min: 1, max: 2 }], ["THINNING", "時別のテキストの間隔", "i", { d: 1, ...THIN, h: "時間おき。NetCDF は毎時" }]] },
+		{ sec: "TEMP_HIST", title: "ヒストグラム", keys: [
+			["MIN", "下限の気温", "i", { d: -50, min: -50, max: 50, h: "℃" }], ["MAX", "上限の気温", "i", { d: 50, min: -50, max: 50, h: "℃" }], ["BIN", "階級の幅", "i", { d: 1, min: 1, max: 10, h: "℃" }],
+			["HOUR_OUT", "時別", "e", { d: 1, o: TXTNC }], ["DAY_OUT", "日別", "b", { d: 1 }], ["MONTH_OUT", "月別", "b", { d: 1 }], ["TOTAL_OUT", "全期間", "b", { d: 1 }],
+			["NUM_DEC", "小数の桁数", "i", { d: 1, min: 1, max: 2 }], ["FG_CNT", "メッシュ数も出す", "b", { d: 0 }], ["THINNING", "時別のテキストの間隔", "i", { d: 1, ...THIN, h: "時間おき" }]] },
+		{ sec: "THRESHOLD_ANAL", title: "閾値統計", keys: [
+			["HOUR_OUT", "時別", "e", { d: 1, o: TXTNC }], ["LO_OUT", "月別（閾値を下回る）", "b", { d: 1 }], ["HI_OUT", "月別（閾値以上）", "b", { d: 1 }],
+			["NUM_DEC", "小数の桁数", "i", { d: 1, min: 1, max: 2 }], ["FG_CNT", "メッシュ数も出す", "b", { d: 0 }], ["THINNING", "時別のテキストの間隔", "i", { d: 1, ...THIN, h: "時間おき" }]] }] },
+	{ g: "閾値と区域", secs: [
+		{ sec: "THRESHOLD", title: "閾値", keys: [["VALUE", "閾値", "s", { h: "℃。-50～50の整数を小さい順に , で区切る。最大16" }]] },
+		{ sec: "AREA", title: "区域", keys: [], list: "area" }] },
+	{ g: "重心の地点", secs: [
+		{ sec: "POI_CENTROID", title: "等温線の重心を追う地点", keys: [["SEARCH_R", "等温線を探す半径", "i", { d: 50, h: "メッシュ" }]], list: "poi" }] },
+	{ g: "画像", secs: [
+		{ sec: "OUTPUT_PNG", title: "PNG", keys: [
+			["TEMP", "気温", "e", { d: 0, o: [[0, "出さない"], [1, "気温だけ"], [2, "気温と等温線を左右に並べる"]] }],
+			["CONT", "等温線", "b", { d: 0, h: "気温が「気温だけ」のとき" }], ["PROB", "確率", "b", { d: 0 }],
+			["TEMP_MIN", "色の下限", "i", { d: -40, min: -50, max: 50, h: "℃" }], ["TEMP_MAX", "色の上限", "i", { d: 40, min: -50, max: 50, h: "℃" }],
+			["ENGINE", "圧縮のしかた", "e", { d: 0, o: [[0, "libpng"], [1, "並列に圧縮（速い）"]], h: "絵は同じ" }], ["USE_SIMD", "変換に SIMD を使う", "b", { d: 0 }]] },
+		legend("PNG_OPT", "画像の日時", false), legend("LEGEND_TP", "気温の凡例", true), legend("LEGEND_PR", "確率の凡例", true), legend("LEGEND_TC", "等温線の凡例", false)] },
+	{ g: "GIS とデータ", secs: [
+		{ sec: "OUTPUT_GEOTIFF", title: "GeoTIFF", keys: [
+			["TEMP", "気温", "b", { d: 0 }], ["FLOW", "気温の場の動き", "b", { d: 0 }], ["PROB", "確率", "b", { d: 0 }], ["CONT", "等温線", "b", { d: 0 }], ["BASE", "陸と海の判定などの確認用", "b", { d: 0 }],
+			["THINNING", "時間の間引き", "i", { d: 6, ...THIN, h: "時間おき" }], ["THINNING_XY", "空間の間引き", "i", { d: 1, ...THIN, h: "メッシュおき" }]] },
+		{ sec: "OUTPUT_VECTOR", title: "GeoPackage", keys: [
+			["FLOW", "気温の場の動き", "b", { d: 0 }], ["THINNING", "時間の間引き", "i", { d: 6, ...THIN, h: "時間おき" }], ["THINNING_XY", "空間の間引き", "i", { d: 20, ...THIN, h: "メッシュおき" }]] },
+		{ sec: "OUTPUT_GRD", title: "独自のバイナリー（GRD）", keys: [
+			["GRD", "出力する", "b", { d: 1, h: "書かないと出力される。使わなければオフにする" }], ["THINNING", "時間の間引き", "i", { d: 1, ...THIN, h: "時間おき" }]], list: "grd" }] },
+	{ g: "ログ", secs: [
+		{ sec: "OUTPUT", title: "ログと詳細", keys: [
+			["COMMENT", "解析の条件", "b", { d: 1 }], ["TIME", "実行時間", "b", { d: 1 }], ["KEY_TIME", "主な処理の時間", "b", { d: 0 }], ["DEBUG", "デバッグ用の情報", "b", { d: 0 }],
+			["ST_DAT", "観測点ごとの値を NetCDF に出す", "b", { d: 0 }], ["ST_NBR_DUMP", "観測点の周りの詳細を出す日時", "s", { h: "年月日時を / で区切る。例 2024011522" }]] }] }
+];
+
+// 表で編集する、番号つきのキー
+const LISTS = {
+	area: { sec: "AREA", num: "NUM", pre: "AREA_", max: 32, word: "区域", d: 0 },
+	poi: { sec: "POI_CENTROID", num: "COUNT", pre: "POI_", max: 16, word: "地点", d: 0 },
+	grd: { sec: "OUTPUT_GRD", num: "CH_NUM", pre: "CH_TAG", max: 32, word: "項目", d: 0 }
+};
+const GRD_TAGS = [["TEMP", "気温"], ["FLOWU", "動きの東西成分"], ["FLOWV", "動きの南北成分"], ["MAGNITUDE", "動きの大きさ"], ["DIVERG", "発散"], ["VORTICITY", "渦度"], ["BOUND", "等温線"]];
+
+// AMT が互換のために読む、古いキー
+const LEGACY = new Set(["OUTPUT_GEOTIFF/DEBUG", "POI/SEARCH_R", "LAPSE/SPRING_MONTH", "LAPSE/SUMMER_MONTH", "LAPSE/AUTUMN_MONTH"]);
+const DEF = new Map();		// "SEC/KEY" → { sec, key, label, type, o, group }
+SCHEMA.forEach(g => g.secs.forEach(s => s.keys.forEach(k => DEF.set(s.sec + "/" + k[0], { sec: s.sec, key: k[0], label: k[1], type: k[2], o: k[3] || {}, group: g.g }))));
+const GROUP_OF = new Map();
+SCHEMA.forEach(g => g.secs.forEach(s => GROUP_OF.set(s.sec, g.g)));
+const OTHER = "その他";
+
+//---------------------------------------------------------------------------------------------------------------------
+//	isKnown: AMT が読むキーか（番号つきのキーを含む）
+//---------------------------------------------------------------------------------------------------------------------
+function isKnown(sec, key) {
+	if (DEF.has(sec + "/" + key) || LEGACY.has(sec + "/" + key)) { return true; }
+	for (const L of Object.values(LISTS)) {
+		if (sec === L.sec && (key === L.num || (key.startsWith(L.pre) && /^[1-9]\d*$/.test(key.slice(L.pre.length))))) { return true; }
+	}
+	if (sec === "LAPSE") { return /^VALUE[1-5](_[0-3])?$/.test(key); }
+	return sec === "AREA_CONFIG" && /^(WINTER|SPRING|SUMMER|AUTUMN)_CORR$/.test(key);
+}
+
+//=====================================================================================================================
+//	本文の読み取りと書き換え
+//	本文（文字列）を唯一の正とし、値の部分だけを差し替える。読み取りの規則は CHsIniFile（HsCommon.h）と同じ
+//=====================================================================================================================
+let text = "";			// 今の本文
+let base = "";			// 最後に読み書きした本文
+let doc = null;			// parse(text) の結果
+let baseDoc = null;
+let undoStack = [], redoStack = [];
+
+const WS = " \t\r\n";
+//	trimRange: s の [a,b) から前後の空白を除いた範囲を返す
+function trimRange(s, a, b) {
+	while (a < b && WS.includes(s[a])) { a++; }
+	while (b > a && WS.includes(s[b - 1])) { b--; }
+	return [a, b];
+}
+
+//	parse: 本文を行に分け、見出しとキーを調べる
+function parse(src) {
+	const lines = src.split("\n");		// AMT と同じく LF だけで分ける。行末の CR は行に残る
+	const entries = [], heads = [], odd = [], map = new Map();
+	let sec = "";
+	lines.forEach((raw, n) => {
+		const [a, b] = trimRange(raw, 0, raw.length);
+		if (a === b || raw[a] === ";" || raw[a] === "#") { return; }
+		if (raw[a] === "[" && raw[b - 1] === "]") {
+			sec = raw.slice(a + 1, b - 1);
+			heads.push({ sec, n });
+			return;
+		}
+		const eq = raw.indexOf("=", a);
+		if (eq < 0 || sec === "") { odd.push({ n, head: raw[a] === "[", s: raw.slice(a, b), nosec: eq >= 0 }); return; }
+		const [ka, kb] = trimRange(raw, a, eq);
+		let [va, vb] = trimRange(raw, eq + 1, b);
+		for (let i = va; i < vb; i++) {
+			if (raw[i] === "#" && (i === va || raw[i - 1] === " " || raw[i - 1] === "\t")) { [va, vb] = trimRange(raw, va, i); break; }
+		}
+		const e = { sec, key: raw.slice(ka, kb), val: raw.slice(va, vb), n, ka, kb, eq, va, vb };
+		const id = sec + "/" + e.key;
+		if (map.has(id)) { map.get(id).dup = true; e.hasDup = true; }
+		map.set(id, e);				// 同じキーは、後の行が有効
+		entries.push(e);
+	});
+	return { lines, entries, heads, odd, map };
+}
+
+const get = (sec, key, d = doc) => { const e = d.map.get(sec + "/" + key); return e ? e.val : undefined; };
+//	valOf: 書いてあればその値、なければ既定値（文字列）
+function valOf(sec, key) {
+	const v = get(sec, key), def = DEF.get(sec + "/" + key);
+	return v !== undefined ? v : (def && def.o.d !== undefined ? String(def.o.d) : "");
+}
+//	intOf: AMT と同じく、整数として読めなければ既定値になる
+function intOf(sec, key, d) {
+	const v = get(sec, key);
+	return v !== undefined && /^[+-]?\d+$/.test(v) ? parseInt(v, 10) : (d !== undefined ? d : Number(valOf(sec, key)) || 0);
+}
+const crOf = () => /\r\n/.test(text) ? "\r" : "";
+
+//	withValue: 1行の値を差し替える。後ろのコメントの位置は、できるだけ保つ
+function withValue(raw, e, val) {
+	let head = raw.slice(0, e.va), tail = raw.slice(e.vb);
+	if (e.va === e.vb) {			// 値が空の行。「=」の直後に入れる
+		head = raw.slice(0, e.eq + 1) + " ";
+		tail = raw.slice(e.eq + 1);
+	}
+	const m = /^([ \t]+)(#.*)$/s.exec(tail);
+	if (m && !m[1].includes("\t")) {
+		const col = (e.va === e.vb ? e.eq + 1 : e.vb) + m[1].length;
+		tail = " ".repeat(Math.max(1, col - head.length - val.length)) + m[2];
+	}
+	return head + val + tail;
+}
+
+//	insertLine: セクションの最後のキー（after があればその行）の後に1行加える。セクションがなければ末尾に作る
+function insertLine(d, sec, key, val, after) {
+	const L = d.lines.slice(), cr = crOf();
+	const inSec = d.entries.filter(e => e.sec === sec), last = after || inSec[inSec.length - 1];
+	const head = d.heads.filter(h => h.sec === sec).pop();
+	let line, at;
+	if (last) {
+		const raw = d.lines[last.n], indent = raw.slice(0, last.ka);
+		line = (indent + key).padEnd(last.eq) + (raw[last.eq - 1] === " " && (indent + key).length >= last.eq ? " " : "") + "= " + val;
+		at = last.n + 1;
+	} else if (head) {
+		line = key + " = " + val;
+		at = head.n + 1;
+	} else {
+		while (L.length && L[L.length - 1].trim() === "") { L.pop(); }
+		if (L.length) { L[L.length - 1] = L[L.length - 1].replace(/\r$/, "") + cr; L.push(cr); }
+		L.push("[" + sec + "]" + cr, key + " = " + val + cr, "");
+		return L.join("\n");
+	}
+	if (at === L.length) {			// 最後の行に改行がない場合
+		L[at - 1] = L[at - 1] + cr;
+		L.push(line);
+	} else {
+		L.splice(at, 0, line + cr);
+	}
+	return L.join("\n");
+}
+
+//	setText: 本文を置き換える。merge=true なら、直前の変更とまとめて1回で戻せるようにする
+function setText(t, merge) {
+	if (t === text) { return; }
+	if (!merge) { undoStack.push(text); }
+	redoStack = [];
+	text = t;
+	doc = parse(text);
+	refresh();
+}
+
+//	setValue: 値を1つ変える。書いた値が AMT で同じに読めない場合は、変えずに知らせる
+function setValue(sec, key, val) {
+	val = val.trim();
+	const e = doc.map.get(sec + "/" + key);
+	if (e ? e.val === val : val === "") { return refresh(); }
+	let t;
+	if (e) {
+		const L = doc.lines.slice();
+		L[e.n] = withValue(L[e.n], e, val);
+		t = L.join("\n");
+	} else {
+		t = insertLine(doc, sec, key, val);
+	}
+	if (/[\r\n]/.test(val) || get(sec, key, parse(t)) !== val) {
+		toast("この値は書けません。空白の後の「#」は、コメントとして扱われます");
+		return refresh();
+	}
+	setText(t);
+}
+
+//	setPart: 「/」や「,」で区切った値の1つだけを変える
+function setPart(sec, key, idx, val, count, sep) {
+	val = val.trim();
+	if (/[\/,]/.test(val) && !(sep === "," && !val.includes(","))) { toast("「" + sep + "」は区切りの文字なので、値には使えません"); return refresh(); }
+	const cur = valOf(sec, key), re = sep === "," ? /(,)/ : /([\/,])/;
+	const tok = cur === "" ? [""] : cur.split(re);
+	while ((tok.length + 1) / 2 < count) { tok.push(sep, ""); }
+	tok[idx * 2] = /^\s*/.exec(tok[idx * 2])[0] + val + (tok[idx * 2].trim() ? /\s*$/.exec(tok[idx * 2])[0] : "");
+	setValue(sec, key, tok.join(""));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+//	番号つきのキー（AREA_1 など）の操作
+//---------------------------------------------------------------------------------------------------------------------
+function listRows(L, d = doc) {
+	return [...d.map.values()].filter(e => e.sec === L.sec && e.key.startsWith(L.pre) && /^[1-9]\d*$/.test(e.key.slice(L.pre.length)))
+		.map(e => ({ e, no: Number(e.key.slice(L.pre.length)) })).sort((a, b) => a.no - b.no);
+}
+//	renameKey: 行のキー名を変える。「=」の位置は、できるだけ保つ
+function renameKey(raw, e, key) {
+	const gap = raw.slice(e.kb, e.eq);
+	const pad = /^ +$/.test(gap) ? " ".repeat(Math.max(1, gap.length - (key.length - e.key.length))) : gap;
+	return raw.slice(0, e.ka) + key + pad + raw.slice(e.eq);
+}
+//	listOp: 行の追加、削除、入れ替え。行ごと動かすので、行のコメントもついていく
+function listOp(L, op, i) {
+	const rows = listRows(L), lines = doc.lines.slice(), num = intOf(L.sec, L.num, 0);
+	if (rows.some(r => r.e.hasDup)) { toast("同じ番号の行が2つあります。先に「本文」で直してください"); return; }
+	let t, n = num;
+	if (op === "add") {
+		const last = rows[rows.length - 1], no = last ? last.no + 1 : 1;
+		let val = "TEMP";
+		if (L === LISTS.poi) { val = "新しい地点,43.06,141.35"; }
+		if (L === LISTS.area) {
+			const p = last ? last.e.val.split(",") : [];
+			val = p[1] && p[1].startsWith("shp:") ? "新しい区域," + p[1] + "," + (p[2] || "") + ",値" : "新しい区域,shp:C:\\AMT\\GIS\\N03.shp,N03_007,値";
+		}
+		t = insertLine(doc, L.sec, L.pre + no, val, last && last.e);
+		if (num >= rows.length) { n = no; }
+	} else if (op === "swap") {
+		const a = rows[i].e, b = rows[i + 1].e;
+		lines[a.n] = renameKey(doc.lines[b.n], b, a.key);
+		lines[b.n] = renameKey(doc.lines[a.n], a, b.key);
+		if (b.n === lines.length - 1 || a.n === lines.length - 1) {		// 最後の行だけ改行がない場合
+			const cr = crOf();
+			[a.n, b.n].forEach(k => { lines[k] = lines[k].replace(/\r$/, "") + (k === lines.length - 1 ? "" : cr); });
+		}
+		t = lines.join("\n");
+	} else {
+		rows.slice(i + 1).forEach((r, k) => { lines[r.e.n] = renameKey(lines[r.e.n], r.e, L.pre + rows[i + k].no); });
+		lines.splice(rows[i].e.n, 1);
+		t = lines.join("\n");
+		if (rows[i].no <= num) { n = num - 1; }
+	}
+	if (n !== num) {
+		const d = parse(t), e = d.map.get(L.sec + "/" + L.num);
+		if (e) { d.lines[e.n] = withValue(d.lines[e.n], e, String(n)); t = d.lines.join("\n"); }
+		else { t = insertLine(d, L.sec, L.num, String(n)); }
+	}
+	setText(t);
+}
+
+//=====================================================================================================================
+//	検査。AMT の読み取り（AnalConfig.cpp、amt.cpp）に合わせる
+//=====================================================================================================================
+const bytes = s => new TextEncoder().encode(s).length;
+const dayMax = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+function check() {
+	const out = [];
+	const add = (lv, sec, key, msg) => out.push({ lv, sec, key, msg });
+	const err = (s, k, m) => add("err", s, k, m), warn = (s, k, m) => add("warn", s, k, m);
+	const ints = (sec, key) => (get(sec, key) || "").split(/[\/,]/).map(s => s.trim()).filter(s => s !== "");
+	const isInt = s => /^[+-]?\d+$/.test(s);
+	const mode = valOf("RUN", "MODE");
+
+	if (text.charCodeAt(0) === 0xFEFF && /^\uFEFF\s*\[/.test(text)) { err("", "", "先頭に BOM があるため、1行目の見出しが読まれません。1行目にコメント行を置いてください"); }
+	doc.odd.forEach(o => {
+		if (o.head) { err("", "", (o.n + 1) + "行目: 見出しとして読まれません。見出しの行には、後ろにコメントを付けられません: " + o.s); }
+		else { warn("", "", (o.n + 1) + "行目: " + (o.nosec ? "見出しより前にあるので" : "「=」がないので") + "読まれません: " + o.s); }
+	});
+	doc.entries.forEach(e => {
+		if (e.dup) { warn(e.sec, e.key, (e.n + 1) + "行目: 同じキーが後にもあり、この行は使われません"); }
+		else if (!isKnown(e.sec, e.key)) { warn(e.sec, e.key, "AMT が読まないキーです。名前か、見出しの間違いかもしれません"); }
+	});
+	// 型と範囲
+	DEF.forEach(d => {
+		const v = get(d.sec, d.key), o = d.o;
+		if (o.req && !v) { err(d.sec, d.key, "必ず書く項目です"); return; }
+		if (v === undefined) { return; }
+		if (d.type === "b" || d.type === "i" || (d.type === "e" && d.key !== "MODE")) {
+			if (!isInt(v)) { warn(d.sec, d.key, "整数ではないので、既定値" + (o.d !== undefined ? "（" + o.d + "）" : "") + "になります"); return; }
+			const n = parseInt(v, 10), all = d.type === "e" ? o.o.map(x => x[0]) : null;
+			const lo = d.type === "b" ? 0 : all ? Math.min(...all) : o.min, hi = d.type === "b" ? 1 : all ? Math.max(...all) : o.max;
+			if (n < lo || n > hi) {
+				if (d.key === "METHOD") { err(d.sec, d.key, "0～7で選びます。このままではエラーで止まります"); }
+				else { warn(d.sec, d.key, lo + "～" + hi + " の範囲の外なので、" + (n < lo ? lo : hi) + " に直されます"); }
+			}
+		} else if (d.type === "f") {
+			if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(v)) { warn(d.sec, d.key, "数値ではないので、既定値（" + o.d + "）になります"); }
+			else if (o.max !== undefined && (Number(v) < o.min || Number(v) > o.max)) { warn(d.sec, d.key, o.min + "～" + o.max + " の範囲の外なので、端の値に直されます"); }
+		} else if (d.type === "t" && v !== "") {
+			const p = v.split(/[\/,]/).map(s => s.trim());
+			if (p.length < o.n.length || p.some(s => s === "" || isNaN(Number(s)))) {
+				(mode === "CONTINUOUS" && /^CONT_/.test(d.key) ? err : warn)(d.sec, d.key, "数値が" + o.n.length + "個必要です");
+			}
+		} else if (d.type === "p" && bytes(v) > 510) { warn(d.sec, d.key, "長すぎるので、途中で切れます"); }
+	});
+	// パス
+	const am = get("PATH", "AMEDAS_PATH");
+	if (am && !/[\\/]$/.test(am)) { err("PATH", "AMEDAS_PATH", "最後に「\\」（Linux は「/」）が必要です"); }
+	["FILE_KEY", "FILE_KEY_ST"].forEach(k => {
+		const v = get("PATH", k) || "";
+		if (/[\\/|:*?"<>]/.test(v)) { warn("PATH", k, "ファイル名に使えない文字は、_ に変わります"); }
+		if (bytes(v) > 62) { warn("PATH", k, "長すぎるので、途中で切れます"); }
+	});
+	if (get("MAIN", "TYPE") && get("MAIN", "TYPE") !== "main") { err("MAIN", "TYPE", "main 以外では実行できません"); }
+	// 期間
+	if (!DEF.get("RUN/MODE").o.o.some(x => x[0] === mode)) { err("RUN", "MODE", "このモードはありません。大文字で書きます"); }
+	const st = valOf("RUN", "CONT_START").split(/[\/,]/).map(Number);
+	if (PT_MODE.includes(mode) && st.length >= 4 && !st.some(isNaN)) {
+		const [y, m, d, h] = st;
+		if (y < 1976 || y > 2100 || m < 1 || m > 12 || d < 1 || d > dayMax(y, m) || h < 0 || h > 23) { err("RUN", "CONT_START", "正しい日時ではありません。このままではエラーで止まります"); }
+	}
+	const du = valOf("RUN", "CONT_DUR").split(/[\/,]/).map(Number);
+	if (mode === "CONTINUOUS" && du.length >= 2 && !du.some(isNaN)) {
+		if (du[1] < 0 || (du[1] === 0 && du[0] <= 0)) { err("RUN", "CONT_DUR", "1以上にします。このままではエラーで止まります"); }
+		else if (du[1] > 0 && st[3] > 0) { warn("RUN", "CONT_DUR", "日数を指定すると、開始は0時になります"); }
+	}
+	const yr = valOf("RUN", "MULTI_YEAR").split(/[\/,]/).map(Number);
+	if (YR_MODE.includes(mode)) {
+		if (yr[0] < 1976 || yr[1] > 2100 || yr[1] < yr[0]) { warn("RUN", "MULTI_YEAR", "1976～2100の範囲で、開始年を終了年以前にします"); }
+		if (ints("RUN", "MULTI_MONTH").length === 0) { err("RUN", "MULTI_MONTH", "このモードでは、対象の月が必要です"); }
+	}
+	[["MULTI_MONTH", 1, 12], ["DAYS", 1, 31], ["HOURS", 0, 23], ["EVAL_METHODS", 0, 7]].forEach(([k, lo, hi]) => {
+		const p = ints("RUN", k);
+		if (mode === "ST_NBR_EVAL" && (k === "DAYS" || k === "HOURS") && !p.length) { err("RUN", k, "このモードでは必要です"); }
+		if (p.some(s => !isInt(s) || +s < lo || +s > hi)) { (k === "EVAL_METHODS" ? err : warn)("RUN", k, lo + "～" + hi + " の整数を / で区切ります"); }
+		else if (new Set(p.map(Number)).size < p.length) { warn("RUN", k, "同じ値が2回あります"); }
+	});
+	// 組み合わせ
+	const method = intOf("INTERP", "METHOD"), tc = intOf("AREA_CONFIG", "TERRAIN_CORR");
+	if (intOf("RUN", "PARALLEL_SLICES") > 1) {
+		if (method === 4 || method === 5) { warn("RUN", "PARALLEL_SLICES", "この補間方法では、1として扱われます"); }
+		else if (intOf("LAPSE", "EST_MODE") === 2) { warn("RUN", "PARALLEL_SLICES", "減率を月と時刻ごとに推定するときは、1として扱われます"); }
+	}
+	if (tc > 0) {
+		if (get("PATH", "TERRAIN_DEM_PATH") === undefined) { warn("AREA_CONFIG", "TERRAIN_CORR", "地形補正用の DEM がないので、補正されません"); }
+		if (tc === 1 && ["WINTER", "SPRING", "SUMMER", "AUTUMN"].some(s => !get("AREA_CONFIG", s + "_CORR"))) { warn("AREA_CONFIG", "TERRAIN_CORR", "4つの季節の係数がそろっていないので、補正されません"); }
+		if (tc === 2 && method !== 3) { warn("AREA_CONFIG", "TERRAIN_CORR", "重みの補正は Barnes（METHOD = 3）だけで使えます。補正されません"); }
+	}
+	const band = !!get("LAPSE", "HOUR");
+	if (doc.entries.some(e => e.sec === "LAPSE" && (band ? /^VALUE\d$/ : /^VALUE\d_\d$/).test(e.key))) {
+		warn("LAPSE", "HOUR", band ? "時間帯で分けるので、VALUE1 のような減率は使われません" : "時間帯の境界がないので、VALUE1_0 のような時間帯ごとの減率は使われません");
+	}
+	[["TEMP_HIST", "MIN", "MAX"], ["OUTPUT_PNG", "TEMP_MIN", "TEMP_MAX"]].forEach(([s, a, b]) => {
+		if (intOf(s, a) >= intOf(s, b)) { warn(s, a, "下限が上限より小さくなるようにします"); }
+	});
+	// 閾値
+	const th = get("THRESHOLD", "VALUE");
+	if (th) {
+		const p = th.split(",").map(s => s.trim()).filter(s => s);
+		if (p.some(s => !isInt(s) || +s < -50 || +s > 50)) { warn("THRESHOLD", "VALUE", "-50～50の整数を , で区切ります"); }
+		else if (p.some((s, i) => i && +s <= +p[i - 1])) { warn("THRESHOLD", "VALUE", "小さい順ではないか、同じ値があります。AMT が並べ替え、重複を除きます"); }
+		if (p.length > 16) { warn("THRESHOLD", "VALUE", "最大16です。17番目からは使われません"); }
+		if (bytes(th) > 99) { warn("THRESHOLD", "VALUE", "99文字より後ろは読まれません"); }
+	}
+	// 番号つきの表
+	Object.values(LISTS).forEach(L => {
+		const rows = listRows(L), num = intOf(L.sec, L.num, 0), use = Math.min(num, L.max), have = new Set(rows.map(r => r.no));
+		if (get(L.sec, L.num) !== undefined && !isInt(get(L.sec, L.num))) { warn(L.sec, L.num, "整数ではありません"); }
+		if (num > L.max) { warn(L.sec, L.num, "最大" + L.max + "です。それより後は使われません"); }
+		const miss = [];
+		for (let i = 1; i <= use; i++) { if (!have.has(i)) { miss.push(i); } }
+		if (miss.length) { warn(L.sec, L.num, "数は" + num + "ですが、" + miss.map(i => L.pre + i).slice(0, 5).join("、") + (miss.length > 5 ? " など" : "") + " がありません"); }
+		const rest = rows.filter(r => r.no > use).length;
+		if (rest) { warn(L.sec, L.num, L.word + "の数（" + num + "）より後の" + rest + "行は使われません"); }
+		rows.filter(r => r.no <= use).forEach(({ e }) => {
+			const p = (L === LISTS.area ? areaParts(e.val) : e.val.split(",")).filter(s => s !== "");		// AMT は空の欄を飛ばして数える
+			if (L === LISTS.area) {
+				const m = areaProblem(p);
+				if (m) { err(e.sec, e.key, m); }
+				if (bytes(p[0] || "") > 31) { warn(e.sec, e.key, "名前は31バイト（全角で10文字）まで。後ろは切れます"); }
+				if (bytes(e.val) > 254) { err(e.sec, e.key, "1行は254バイトまで。後ろが切れます"); }
+			} else if (L === LISTS.poi && (p.length < 3 || isNaN(Number(p[1])) || isNaN(Number(p[2])))) { err(e.sec, e.key, "名前、緯度、経度が必要です"); }
+			else if (L === LISTS.grd && !GRD_TAGS.some(t => t[0] === e.val)) { warn(e.sec, e.key, "この名前の項目はありません"); }
+		});
+	});
+	return out;
+}
+//	areaParts: 区域の値を欄に分ける。シェープファイルの4番目の [値,値] は、1つの欄として扱う
+function areaParts(val) {
+	const p = val.split(",");
+	return p.length > 4 && /^shp:/i.test(p[1]) && /^\s*\[/.test(p[3]) ? [...p.slice(0, 3), p.slice(3).join(",")] : p;
+}
+//	areaProblem: 区域の書き方の誤りを返す。正しければ空文字列
+function areaProblem(p) {
+	if (p.length >= 2 && /^shp:/i.test(p[1])) {
+		if (p.length === 4 && /^\s*\[/.test(p[3]) && !/^\s*\[[^\[\]]*[^\[\],\s][^\[\]]*\]$/.test(p[3])) { return "複数の値は [01101,01102] のように、[ と ] で囲みます。この区域は使われません"; }
+		if (p.length > 4) { return "複数の値は [01101,01102] のように、[ と ] で囲みます。この区域は使われません"; }
+		return p.length === 4 && p[1].length > 4 ? "" : "名前、ファイル、項目名、値の4つが必要です。この区域は使われません";
+	}
+	if (p.length !== 5) { return "書き方が正しくないので、この区域は使われません"; }
+	const n = p.slice(1).map(Number);
+	if (n.some(isNaN)) { return "緯度と経度は数値で書きます"; }
+	return n[0] < n[1] && n[2] < n[3] ? "" : "南＜北、西＜東になるようにします";
+}
+
+//=====================================================================================================================
+//	画面
+//=====================================================================================================================
+const $ = id => document.getElementById(id);
+let tab = "form", group = SCHEMA[0].g, query = "", handle = null, fileName = "", issues = [];
+let pointerDown = false, pending = false;
+
+//	el: 要素を作る。文字は必ず textContent として入れる
+function el(tag, props, ...kids) {
+	const e = document.createElement(tag);
+	for (const [k, v] of Object.entries(props || {})) {
+		if (v === undefined || v === false || v === null) { continue; }
+		if (k.startsWith("on")) { e.addEventListener(k.slice(2), v); }
+		else if (k in e && k !== "list") { e[k] = v; }
+		else { e.setAttribute(k, v); }
+	}
+	kids.flat().forEach(c => { if (c !== null && c !== undefined && c !== false) { e.append(c); } });
+	return e;
+}
+function toast(msg) {
+	const t = $("toast");
+	t.textContent = msg;
+	t.hidden = false;
+	clearTimeout(toast.id);
+	toast.id = setTimeout(() => { t.hidden = true; }, 4500);
+}
+
+//	refresh: 描き直しを予約する。押している途中のボタンが消えないよう、離すまで待つ
+function refresh() {
+	if (pending) { return; }
+	pending = true;
+	setTimeout(function run() {
+		if (pointerDown) { setTimeout(run, 20); return; }
+		pending = false;
+		render();
+	}, 0);
+}
+addEventListener("pointerdown", () => { pointerDown = true; }, true);
+["pointerup", "pointercancel", "blur", "dragend"].forEach(ev => addEventListener(ev, () => { setTimeout(() => { pointerDown = false; }, 0); }, true));
+
+function render() {
+	if (!doc) { return; }
+	const act = document.activeElement, fid = act && act.dataset ? act.dataset.fid : null;
+	const sel = act && act.tagName === "INPUT" && act.type === "text" ? [act.selectionStart, act.selectionEnd, act.value] : null;
+	const typing = act && act.id === "ta" && tab === "text", top = $("main").scrollTop;
+	const left = [...document.querySelectorAll(".scroll")].map(s => s.scrollLeft);
+	issues = check();
+	$("welcome").hidden = true; $("work").hidden = false; $("tabs").hidden = false;
+	const dirty = text !== base;
+	$("fname").textContent = fileName;
+	$("dirty").textContent = dirty ? "● 未保存" : "";
+	document.title = (dirty ? "● " : "") + fileName + " - AMT 設定エディター";
+	$("bSave").disabled = $("bSaveAs").disabled = false;
+	$("bUndo").disabled = !undoStack.length; $("bRedo").disabled = !redoStack.length;
+	document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+	renderNav();
+	renderIssues();
+	if (!typing) {
+		$("main").replaceChildren(...(tab === "form" ? formView() : tab === "text" ? textView() : diffView()));
+		$("main").scrollTop = top;
+		document.querySelectorAll(".scroll").forEach((s, i) => { s.scrollLeft = left[i] || 0; });
+	}
+	if (fid) {
+		const f = document.querySelector('[data-fid="' + CSS.escape(fid) + '"]');
+		if (f && f !== document.activeElement) {
+			f.focus({ preventScroll: true });
+			if (sel && f.value === sel[2] && f.setSelectionRange) { f.setSelectionRange(sel[0], sel[1]); }
+		}
+	}
+}
+
+const groupOf = i => i.sec === "" ? OTHER : (isKnown(i.sec, i.key) && GROUP_OF.get(i.sec)) || OTHER;
+const others = () => doc.entries.filter(e => !e.dup && !(isKnown(e.sec, e.key) && GROUP_OF.has(e.sec) && !LEGACY.has(e.sec + "/" + e.key)));
+
+function renderNav() {
+	const box = $("nav");
+	if (!box.firstChild) {
+		box.append(el("input", { type: "text", placeholder: "項目を探す", ariaLabel: "項目を探す", oninput: e => { query = e.target.value.trim(); tab = "form"; refresh(); } }), el("div"));
+	}
+	const names = SCHEMA.map(g => g.g);
+	if (others().length) { names.push(OTHER); } else if (group === OTHER) { group = names[0]; }
+	box.lastChild.replaceChildren(...names.map(n => {
+		const c = issues.filter(i => groupOf(i) === n).length;
+		return el("button", { "data-fid": "nav/" + n, "aria-current": String(tab === "form" && !query && group === n), onclick: () => { group = n; tab = "form"; query = ""; box.firstChild.value = ""; $("main").scrollTop = 0; refresh(); } },
+			n, c ? el("span", { className: "tag", title: "確認が必要な点" }, String(c)) : null);
+	}));
+}
+
+function renderIssues() {
+	const list = [...issues].sort((a, b) => (a.lv === "err" ? 0 : 1) - (b.lv === "err" ? 0 : 1));
+	$("issues").replaceChildren(el("h2", {}, "確認が必要な点（" + list.length + "）"),
+		list.length ? "" : el("div", { className: "good" }, "見つかりません。ファイルやフォルダーがあるかどうかは調べていません。"),
+		...list.map(i => el("button", { className: "issue " + i.lv, onclick: () => jump(i) },
+			el("b", {}, (i.lv === "err" ? "誤り " : "注意 ") + (i.sec ? "[" + i.sec + "] " + i.key : "")), i.msg)));
+}
+
+//	jump: 指摘の項目を表示する。項目の画面にないものは、本文の行を選ぶ
+function jump(i) {
+	const m = /^(\d+)行目/.exec(i.msg);
+	if (i.sec === "" || m) {
+		tab = "text";
+		render();
+		const ta = $("ta"), n = m ? Number(m[1]) - 1 : 0, L = ta.value.split("\n");
+		const pos = L.slice(0, n).reduce((a, s) => a + s.length + 1, 0);
+		ta.focus();
+		ta.setSelectionRange(pos, pos + (L[n] || "").length);
+		ta.scrollTop = Math.max(0, n * ta.scrollHeight / L.length - ta.clientHeight / 3);
+		return;
+	}
+	tab = "form"; query = ""; $("nav").firstChild.value = ""; group = groupOf(i);
+	render();
+	const r = document.querySelector('[data-row="' + CSS.escape(i.sec + "/" + i.key) + '"]');
+	if (r) {
+		r.scrollIntoView({ block: "center" });
+		r.classList.add("flash");
+		const f = r.querySelector("input,select");
+		if (f) { f.focus({ preventScroll: true }); }
+	}
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+//	項目の画面
+//---------------------------------------------------------------------------------------------------------------------
+const changed = (sec, key) => get(sec, key) !== get(sec, key, baseDoc);
+
+function formView() {
+	const out = [];
+	SCHEMA.forEach(g => {
+		if (!query && g.g !== group) { return; }
+		g.secs.forEach(s => {
+			const q = query.toLowerCase();
+			const hit = k => !q || (s.sec + " " + s.title + " " + k[0] + " " + k[1] + " " + ((k[3] || {}).h || "")).toLowerCase().includes(q);
+			const keys = s.keys.filter(hit), more = !q || hit(["", ""]);
+			if (!keys.length && !(more && (s.list || s.extra))) { return; }
+			out.push(el("section", { className: "card" },
+				el("h2", {}, s.title, el("span", { className: "mono" }, "[" + s.sec + "]")),
+				keys.map(k => fieldRow(DEF.get(s.sec + "/" + k[0]))),
+				more && s.sec === "PATH" ? el("p", {}, "同じ場所をまとめて変えるときは、", el("button", { className: "link", onclick: () => { tab = "text"; refresh(); } }, "本文の置き換え"), "が便利です。区域のファイルのパスも変わります。") : null,
+				more && s.extra === "lapse" ? lapseTable() : null,
+				more && s.extra === "terrain" ? terrainTable() : null,
+				more && s.list ? listTable(LISTS[s.list]) : null));
+		});
+	});
+	if (!query && group === OTHER) {
+		out.push(el("section", { className: "card" }, el("h2", {}, "AMT が読まないキーと、古い書き方のキー"),
+			others().map(e => row(e.sec, e.key, "[" + e.sec + "]", input(e.sec, e.key, "wide", e.val, v => setValue(e.sec, e.key, v)), ""))));
+	}
+	return out.length ? out : [el("p", {}, "「" + query + "」に合う項目はありません。")];
+}
+
+function row(sec, key, label, ctl, help, unused) {
+	return el("div", { className: "row" + (changed(sec, key) ? " changed" : "") + (unused ? " unused" : ""), "data-row": sec + "/" + key },
+		el("div", { className: "name" }, label, el("code", {}, key)),
+		el("div", {}, ctl, get(sec, key) === undefined ? el("span", { className: "tag" }, "書いていない") : null,
+			help || unused ? el("div", { className: "help" }, unused ? "今の実行モードでは使われない。" : "", help) : null));
+}
+function input(sec, key, cls, val, set, sub, ph, label) {
+	return el("input", { type: "text", className: cls, value: val, placeholder: ph || "", spellcheck: false, autocomplete: "off", ariaLabel: label || sec + " " + key, "data-fid": sec + "/" + key + "/" + (sub === undefined ? "" : sub),
+		onchange: e => set(e.target.value), onkeydown: e => { if (e.key === "Enter") { e.target.blur(); } } });
+}
+function choose(sec, key, opts, val, set, sub) {
+	const has = opts.some(o => String(o[0]) === val);
+	return el("select", { "data-fid": sec + "/" + key + "/" + (sub || ""), ariaLabel: sec + " " + key, onchange: e => set(e.target.value) },
+		has ? null : el("option", { value: val, selected: true }, val === "" ? "（空）" : val + "（選択肢にない値）"),
+		opts.map(o => el("option", { value: o[0], selected: String(o[0]) === val }, o[1] === undefined ? o[0] : o[0] + ": " + o[1])));
+}
+
+function fieldRow(d) {
+	const { sec, key, o } = d, cur = get(sec, key), v = valOf(sec, key), set = x => setValue(sec, key, x);
+	const mode = valOf("RUN", "MODE");
+	const unused = o.modes && !o.modes.includes(mode) && [...PT_MODE, ...YR_MODE].includes(mode);
+	const def = o.d !== undefined ? "既定 " + o.d : "";
+	let ctl;
+	if (d.type === "b" && (v === "0" || v === "1")) {
+		ctl = el("label", {}, el("input", { type: "checkbox", checked: v === "1", "data-fid": sec + "/" + key + "/", ariaLabel: d.label, onchange: e => set(e.target.checked ? "1" : "0") }), v === "1" ? " する" : " しない");
+	} else if (d.type === "e") {
+		ctl = choose(sec, key, o.o, v, set);
+	} else if (d.type === "t") {
+		const p = v.split(/[\/,]/).map(s => s.trim());
+		ctl = el("span", { className: "parts" }, o.n.map((n, i) => {
+			const f = input(sec, key, "", cur === undefined ? "" : p[i] || "", x => { if (x.trim() !== (cur === undefined ? "" : p[i] || "")) { setPart(sec, key, i, x, o.n.length, "/"); } }, i, p[i] || "", d.label + " " + n);
+			return el("label", {}, o.n.length === 4 && key !== "CONT_START" || o.n.length === 3 ? [n, f] : [f, n]);
+		}));
+	} else if (d.type === "m") {
+		const p = v.split(/[\/,]/).map(s => Number(s.trim())).filter(n => n);
+		ctl = el("span", { className: "parts" }, Array.from({ length: 12 }, (_, i) => i + 1).map(m => el("label", {},
+			el("input", { type: "checkbox", checked: p.includes(m), "data-fid": sec + "/" + key + "/" + m, onchange: () => {
+				const now = (get(sec, key) || "").split(/[\/,]/).map(s => Number(s.trim())).filter(n => n);
+				set((now.includes(m) ? now.filter(n => n !== m) : [...now, m].sort((a, b) => a - b)).join("/"));
+			} }), m + "月")));
+	} else {
+		ctl = input(sec, key, d.type === "p" || d.type === "s" ? "wide" : "num", cur === undefined ? "" : cur, set, "", o.d !== undefined ? String(o.d) : "", d.label);
+	}
+	return row(sec, key, d.label, ctl, [o.h, o.min !== undefined ? o.min + "～" + o.max : "", def].filter(Boolean).join("。"), unused);
+}
+
+//	matrix: 1行が1つのキー、列が区切りの値の表
+function matrix(sec, keys, cols, title) {
+	return el("div", { className: "scroll" }, el("table", {},
+		el("thead", {}, el("tr", {}, el("th", {}, title), cols.map(c => el("th", {}, c)))),
+		el("tbody", {}, keys.map(([key, label]) => {
+			const p = (get(sec, key) || "").split(/[\/,]/).map(s => s.trim());
+			return el("tr", { "data-row": sec + "/" + key, className: changed(sec, key) ? "changed" : "" }, el("td", { className: "key" }, label, " ", el("code", {}, key)),
+				cols.map((c, i) => el("td", {}, input(sec, key, "", p[i] || "", x => { if (x.trim() !== (p[i] || "")) { setPart(sec, key, i, x, cols.length, "/"); } }, i, "", label + " " + c))));
+		}))));
+}
+function lapseTable() {
+	const band = !!get("LAPSE", "HOUR"), keys = [];
+	for (let z = 1; z <= 5; z++) {
+		const name = "帯" + z + (z === 1 ? "（南）" : z === 5 ? "（北）" : "");
+		if (band) { BANDS.forEach((b, i) => keys.push(["VALUE" + z + "_" + i, name + " " + b])); } else { keys.push(["VALUE" + z, name]); }
+	}
+	return el("div", {}, el("p", {}, "減率 [℃/m]。高いほど寒いときに負の値になる。空の欄は既定の値になる。"), matrix("LAPSE", keys, SEASONS, "緯度帯" + (band ? "と時間帯" : "")));
+}
+function terrainTable() {
+	return el("div", {}, el("p", {}, "「値を補正」のときの係数。4つの季節すべてが必要。"),
+		matrix("AREA_CONFIG", ["WINTER", "SPRING", "SUMMER", "AUTUMN"].map((s, i) => [s + "_CORR", SEASONS[i]]), BANDS, "季節"));
+}
+
+//	setAreaValue: シェープファイルの区域の値を変える。複数の値は [ ] で囲んだものだけを受け付ける
+function setAreaValue(key, p, val) {
+	val = val.trim();
+	if (val === (p[3] || "").trim()) { return; }
+	if (val.includes(",") && !/^\[.*\]$/.test(val)) { toast("複数の値は [01101,01102] のように、[ と ] で囲んでください"); return refresh(); }
+	setValue("AREA", key, [p[0], p[1], p[2] || "", val].join(","));
+}
+
+//	listTable: 区域、地点、GRD の項目の表
+function listTable(L) {
+	const rows = listRows(L), num = intOf(L.sec, L.num, 0);
+	const head = L === LISTS.area ? ["名前", "種類", "ファイル、または範囲", "項目名", "値"] : L === LISTS.poi ? ["名前", "緯度", "経度"] : ["項目"];
+	const body = rows.map(({ e, no }, i) => {
+		const p = L === LISTS.area ? areaParts(e.val) : e.val.split(","), k = e.key;
+		const cell = (idx, cls, n, label) => el("td", { className: cls }, input(L.sec, k, "", (p[idx] || "").trim(), x => { if (x.trim() !== (p[idx] || "").trim()) { setPart(L.sec, k, idx, x, n, ","); } }, idx, "", k + " " + label));
+		let cells;
+		if (L === LISTS.grd) {
+			cells = [el("td", {}, choose(L.sec, k, GRD_TAGS, e.val, x => setValue(L.sec, k, x)))];
+		} else if (L === LISTS.poi) {
+			cells = [cell(0, "nm", 3, "名前"), cell(1, "", 3, "緯度"), cell(2, "", 3, "経度")];
+		} else {
+			const shp = /^shp:/i.test(p[1] || ""), box = !shp && p.length === 5;
+			const kind = el("td", {}, el("select", { "data-fid": L.sec + "/" + k + "/kind", ariaLabel: k + " 種類", onchange: x => setValue(L.sec, k, x.target.value === "shp" ? p[0] + ",shp:C:\\AMT\\GIS\\N03.shp,N03_007,値" : p[0] + ",43.0,43.2,141.2,141.5") },
+				shp || box ? null : el("option", { selected: true }, "不明"), el("option", { value: "shp", selected: shp }, "SHP"), el("option", { value: "box", selected: box }, "緯度経度")));
+			if (shp) {
+				cells = [cell(0, "nm", 4, "名前"), kind,
+					el("td", { className: "path" }, input(L.sec, k, "", p[1].slice(4), x => { if (x.trim() !== p[1].slice(4)) { setPart(L.sec, k, 1, p[1].slice(0, 4) + x.trim(), 4, ","); } }, 1, "", k + " ファイル")),
+					cell(2, "", 4, "項目名"), el("td", { className: "val" }, input(L.sec, k, "", (p[3] || "").trim(), x => setAreaValue(k, p, x), 3, "", k + " 値"))];
+				if (p.length > 4) { cells = [cell(0, "nm", 4, "名前"), kind, el("td", { colSpan: 3, className: "path" }, input(L.sec, k, "", p.slice(1).join(","), x => setValue(L.sec, k, p[0] + "," + x), "rest", "", k + " 内容"))]; }
+			} else if (box) {
+				cells = [cell(0, "nm", 5, "名前"), kind, el("td", { colSpan: 3 }, el("span", { className: "parts" }, ["南", "北", "西", "東"].map((n, j) => el("label", {}, n,
+					input(L.sec, k, "", p[j + 1].trim(), x => { if (x.trim() !== p[j + 1].trim()) { setPart(L.sec, k, j + 1, x, 5, ","); } }, j + 1, "", k + " " + n)))))];
+			} else {
+				cells = [cell(0, "nm", 1, "名前"), kind, el("td", { colSpan: 3 }, input(L.sec, k, "", p.slice(1).join(","), x => setValue(L.sec, k, p[0] + "," + x), "rest", "", k + " 内容"))];
+			}
+		}
+		return el("tr", { "data-row": L.sec + "/" + k, className: (no > num ? "off " : "") + (changed(L.sec, k) ? "changed" : "") }, el("td", {}, String(no)), cells,
+			el("td", { className: "ops" },
+				el("button", { className: "small", disabled: i === 0, title: "上へ", ariaLabel: k + " を上へ", "data-fid": L.sec + i + "up", onclick: () => listOp(L, "swap", i - 1) }, "↑"), " ",
+				el("button", { className: "small", disabled: i === rows.length - 1, title: "下へ", ariaLabel: k + " を下へ", "data-fid": L.sec + i + "dn", onclick: () => listOp(L, "swap", i) }, "↓"), " ",
+				el("button", { className: "small", ariaLabel: k + " を削除", "data-fid": L.sec + i + "rm", onclick: () => listOp(L, "del", i) }, "削除")));
+	});
+	const cur = get(L.sec, L.num);
+	return el("div", { "data-row": L.sec + "/" + L.num },
+		el("div", { className: "bar" }, el("label", {}, "使う" + L.word + "の数 ", input(L.sec, L.num, "num", cur === undefined ? "" : cur, v => setValue(L.sec, L.num, v), "", L === LISTS.grd ? "7（全部）" : "0", L.word + "の数")),
+			el("span", { className: "help" }, "最大" + L.max + "。薄い行は使われない。追加と削除で、数と番号も直る")),
+		rows.length ? el("div", { className: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "番号"), head.map(h => el("th", {}, h)), el("th", {}))), el("tbody", {}, body))) : null,
+		el("div", { className: "bar" }, el("button", { disabled: rows.length > 0 && rows[rows.length - 1].no >= L.max, onclick: () => listOp(L, "add") }, L.word + "を追加"),
+			L === LISTS.area ? el("span", { className: "help" }, "値は 01203、範囲の 01101-01110、複数の [01203,01204] の形で書く。33以上に分けるときは、設定ファイルを分ける") : null));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+//	本文の画面
+//---------------------------------------------------------------------------------------------------------------------
+//	fromTextarea: 入力欄は改行を LF にそろえるので、元の改行に戻す
+function fromTextarea(v) {
+	const a = text.split("\n"), b = v.split("\n"), strip = s => s.replace(/\r$/, ""), cr = crOf();
+	let h = 0, t = 0;
+	while (h < a.length && h < b.length && strip(a[h]) === b[h]) { h++; }
+	while (t < a.length - h && t < b.length - h && strip(a[a.length - 1 - t]) === b[b.length - 1 - t]) { t++; }
+	const mid = b.slice(h, b.length - t).map((s, i) => s + (h + i === b.length - 1 ? "" : cr));
+	const res = [...a.slice(0, h), ...mid, ...a.slice(a.length - t)];
+	if (h > 0 && h === a.length && b.length > a.length) { res[h - 1] = b[h - 1] + cr; }	// 改行のない最後の行の後に足した場合
+	res[res.length - 1] = strip(res[res.length - 1]);		// 最後の行の後ろを消した場合
+	return res.join("\n");
+}
+function textView() {
+	const lone = /\r(?!\n)/.test(text);
+	const from = el("input", { type: "text", placeholder: "探す文字（例 C:\\AMT\\）", ariaLabel: "探す文字", spellcheck: false, "data-fid": "rep/from", oninput: () => count() });
+	const to = el("input", { type: "text", placeholder: "置き換える文字（例 D:\\weather\\）", ariaLabel: "置き換える文字", spellcheck: false, "data-fid": "rep/to" });
+	const btn = el("button", { onclick: () => {
+		const n = text.split(from.value).length - 1;
+		setText(text.split(from.value).join(to.value));
+		toast(n + "か所を置き換えました");
+	} });
+	const count = () => { const n = from.value ? text.split(from.value).length - 1 : 0; btn.textContent = n ? n + "か所を置き換える" : "置き換える"; btn.disabled = !n; };
+	const old = [document.querySelector('[data-fid="rep/from"]'), document.querySelector('[data-fid="rep/to"]')];
+	if (old[0]) { from.value = old[0].value; to.value = old[1].value; }
+	count();
+	let fresh = true;
+	const ta = el("textarea", { id: "ta", className: "mono", spellcheck: false, ariaLabel: "設定ファイルの本文", readOnly: lone, value: text,
+		onfocus: () => { fresh = true; }, oninput: () => { setText(fromTextarea(ta.value), !fresh); fresh = false; count(); } });
+	return [el("div", { id: "text" }, el("div", { className: "bar" }, from, to, btn), lone ? el("p", {}, "特殊な改行（CR だけ）があるので、この画面では編集できません。") : null, ta)];
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+//	変更点
+//---------------------------------------------------------------------------------------------------------------------
+//	diffLines: 行ごとの違い。[種類, 行番号, 内容] の配列を返す
+function diffLines(x, y) {
+	const a = x.split("\n"), b = y.split("\n");
+	let h = 0, t = 0;
+	while (h < a.length && h < b.length && a[h] === b[h]) { h++; }
+	while (t < a.length - h && t < b.length - h && a[a.length - 1 - t] === b[b.length - 1 - t]) { t++; }
+	const p = a.slice(h, a.length - t), q = b.slice(h, b.length - t), W = q.length + 1, out = [];
+	if (p.length * q.length > 9e6) { return [...p.map((s, i) => ["-", h + i + 1, s]), ...q.map((s, i) => ["+", h + i + 1, s])]; }
+	const T = new Uint32Array((p.length + 1) * W);
+	for (let i = p.length - 1; i >= 0; i--) {
+		for (let j = q.length - 1; j >= 0; j--) { T[i * W + j] = p[i] === q[j] ? T[(i + 1) * W + j + 1] + 1 : Math.max(T[(i + 1) * W + j], T[i * W + j + 1]); }
+	}
+	for (let i = 0, j = 0; i < p.length || j < q.length;) {
+		if (i < p.length && j < q.length && p[i] === q[j]) { i++; j++; out.push(["=", 0, ""]); }
+		else if (i < p.length && (j >= q.length || T[(i + 1) * W + j] >= T[i * W + j + 1])) { out.push(["-", h + i + 1, p[i]]); i++; }
+		else { out.push(["+", h + j + 1, q[j]]); j++; }
+	}
+	return out;
+}
+function diffBox() {
+	const list = [];
+	let gap = false;
+	diffLines(base, text).forEach(([k, n, s]) => {
+		if (k === "=") { gap = list.length > 0; return; }
+		if (gap) { list.push(el("div", { className: "gap" }, "…")); gap = false; }
+		list.push(el("div", { className: k === "-" ? "del" : "add" }, (k === "-" ? "− " : "＋ ") + n + ": " + s.replace(/\r$/, "")));
+	});
+	return el("div", { className: "diff mono" }, list);
+}
+function diffView() {
+	return text === base ? [el("p", {}, "保存してある内容から、変わっていません。")] : [el("p", {}, "保存してある内容との違い（− 変更前、＋ 変更後）"), diffBox()];
+}
+
+//=====================================================================================================================
+//	ファイルの読み書き
+//=====================================================================================================================
+const canPick = "showOpenFilePicker" in window && "showSaveFilePicker" in window;
+const TYPES = [{ description: "AMT の設定ファイル", accept: { "text/plain": [".cfg", ".ini", ".txt"] } }];
+//	decode: UTF-8 として読む。BOM は残す。UTF-8 でなければ null
+function decode(buf) {
+	try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf); } catch { return null; }
+}
+function ask(title, nodes, yes, no) {
+	return new Promise(done => {
+		const d = $("dlg"), end = v => { d.oncancel = null; d.close(); done(v); };
+		d.replaceChildren(el("h2", {}, title), ...nodes, el("div", { className: "bar" }, el("button", { onclick: () => end(false) }, no || "やめる"), el("button", { className: "primary", id: "dlgYes", onclick: () => end(true) }, yes)));
+		d.oncancel = e => { e.preventDefault(); end(false); };
+		d.showModal();
+		$("dlgYes").focus();
+	});
+}
+async function loadFile(file, h) {
+	const t = decode(await file.arrayBuffer());
+	if (t === null) { toast(file.name + " は UTF-8 ではないので開けません。UTF-8 で保存し直してください"); return; }
+	text = base = t; doc = parse(t); baseDoc = parse(t);
+	undoStack = []; redoStack = []; handle = h || null; fileName = file.name; group = SCHEMA[0].g; tab = "form"; query = "";
+	if ($("nav").firstChild) { $("nav").firstChild.value = ""; }
+	render();
+	$("main").scrollTop = 0;
+}
+const okToDrop = async () => !doc || text === base || ask("保存していない変更があります", [el("p", {}, "別のファイルを開くと、この変更は失われます。")], "変更を捨てて開く");
+async function open() {
+	if (!await okToDrop()) { return; }
+	if (!canPick) { $("filePick").click(); return; }
+	try {
+		const [h] = await showOpenFilePicker({ id: "amtcfg", types: TYPES });
+		await loadFile(await h.getFile(), h);
+	} catch (e) { if (e.name !== "AbortError") { toast("開けませんでした: " + e.message); } }
+}
+//	writeTo: 書き込み、読み直して同じ内容になったか確かめる
+async function writeTo(h) {
+	const data = text, w = await h.createWritable();
+	try { await w.write(new TextEncoder().encode(data)); } catch (e) { await w.abort(); throw e; }
+	await w.close();
+	const f = await h.getFile();
+	if (decode(await f.arrayBuffer()) !== data) { throw new Error("保存した内容が一致しません"); }
+	handle = h; fileName = f.name; base = data; baseDoc = parse(data);
+	render();
+	toast(f.name + " に保存しました");
+}
+function download() {
+	const a = el("a", { href: URL.createObjectURL(new Blob([new TextEncoder().encode(text)], { type: "application/octet-stream" })), download: fileName });
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+	base = text; baseDoc = parse(text);
+	render();
+	toast("ダウンロードのフォルダーに保存しました。元のファイルは変わっていません");
+}
+//	commitActive: 入力中の欄の値を確定する
+function commitActive() {
+	const a = document.activeElement;
+	if (a && a.tagName === "INPUT" && a.type === "text" && a.dataset.fid) { a.blur(); }
+}
+async function save() {
+	commitActive();
+	if (!doc || $("dlg").open) { return; }
+	if (text === base) { toast("変更はありません"); return; }
+	try {
+		const nodes = [], bad = check().filter(i => i.lv === "err");
+		if (handle && decode(await (await handle.getFile()).arrayBuffer()) !== base) {
+			nodes.push(el("div", { className: "issue err" }, "開いた後に、ほかのソフトがこのファイルを変更しています。保存すると、その変更は失われます。"));
+		}
+		if (bad.length) { nodes.push(el("div", { className: "issue err" }, "誤りが" + bad.length + "件あります: " + bad.slice(0, 3).map(i => (i.key ? i.key + " " : "") + i.msg).join(" ／ "))); }
+		if (!handle) { nodes.push(el("p", {}, "上書きできないので、ダウンロードのフォルダーに保存します。")); }
+		nodes.push(diffBox());
+		if (!await ask(fileName + " に保存しますか？", nodes, "保存する")) { return; }
+		if (!handle) { download(); return; }
+		if (handle.requestPermission && await handle.requestPermission({ mode: "readwrite" }) !== "granted") { toast("書き込みが許可されなかったので、保存していません"); return; }
+		await writeTo(handle);
+	} catch (e) { toast("保存できませんでした: " + e.message); }
+}
+async function saveAs() {
+	commitActive();
+	if (!canPick) { download(); return; }
+	try { await writeTo(await showSaveFilePicker({ id: "amtcfg", suggestedName: fileName, types: TYPES })); }
+	catch (e) { if (e.name !== "AbortError") { toast("保存できませんでした: " + e.message); } }
+}
+function step(from, to) {
+	if (!from.length) { return; }
+	to.push(text);
+	text = from.pop();
+	doc = parse(text);
+	if (document.activeElement && document.activeElement.id === "ta") { document.activeElement.blur(); }
+	render();
+}
+
+$("bOpen").onclick = $("bOpen2").onclick = open;
+$("bSave").onclick = save;
+$("bSaveAs").onclick = saveAs;
+$("bUndo").onclick = () => step(undoStack, redoStack);
+$("bRedo").onclick = () => step(redoStack, undoStack);
+$("filePick").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) { loadFile(f); } };
+document.querySelectorAll("#tabs button").forEach(b => { b.onclick = () => { tab = b.dataset.tab; $("main").scrollTop = 0; refresh(); }; });
+$("compat").textContent = canPick ? "" : "このブラウザーは上書き保存に対応していません。保存はダウンロードになります。Edge か Chrome では上書きできます。";
+addEventListener("keydown", e => {
+	if (!(e.ctrlKey || e.metaKey) || $("dlg").open) { return; }
+	const k = e.key.toLowerCase(), a = document.activeElement, inText = a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type === "text"));
+	if (k === "s") { e.preventDefault(); save(); }
+	else if (k === "o") { e.preventDefault(); open(); }
+	else if (!inText && k === "z" && !e.shiftKey) { e.preventDefault(); step(undoStack, redoStack); }
+	else if (!inText && (k === "y" || (k === "z" && e.shiftKey))) { e.preventDefault(); step(redoStack, undoStack); }
+});
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("drag"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) { document.body.classList.remove("drag"); } });
+addEventListener("drop", async e => {
+	e.preventDefault();
+	document.body.classList.remove("drag");
+	const it = [...e.dataTransfer.items].find(i => i.kind === "file");
+	if (!it) { return; }
+	const file = it.getAsFile(), hp = it.getAsFileSystemHandle ? it.getAsFileSystemHandle().catch(() => null) : null;	// 待つ前に両方を取り出す
+	const h = await hp;
+	if (h && h.kind !== "file") { toast("フォルダーは開けません。設定ファイルを落としてください"); return; }
+	if (await okToDrop()) { await loadFile(file, h); }
+});
+addEventListener("beforeunload", e => { commitActive(); if (doc && text !== base) { e.preventDefault(); } });
+</script>
+</body>
+</html>
