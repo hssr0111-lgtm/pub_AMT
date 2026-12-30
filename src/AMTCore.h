@@ -161,7 +161,7 @@ typedef enum {
 // CalcProbMonthStat の dir（閾値方向）
 typedef enum {
 	PROB_DIR_LO			= 0,				// 閾値以下（pCountsM/pCountsA）
-	PROB_DIR_HI			= 1,				// 閾値以上（pCountsM_hi/pCountsA_hi）
+	PROB_DIR_HI			= 1,				// 閾値以上（nAnalProb=3では「有効回数－閾値未満の回数」で求める）
 } ProbDir;
 // OutputTempStatHour / OutputTempHistHour の mode（テキスト出力可否）
 typedef enum {
@@ -173,6 +173,13 @@ typedef enum {
 	BOUNDARY_COLLECT_WITH_MASK	= 0,		// 境界マスク生成＋集計
 	BOUNDARY_COLLECT_STATS_ONLY	= 1,		// 集計のみ（境界マスクは別経路で生成）
 } BoundaryCollectMode;
+// FlushAllTextOut の nHistMode（時別ヒストグラムNetCDFの書き方）
+typedef enum {
+	NC_HIST_FLUSH_SYNC	= 0,				// 書き終わるまで待つ
+	NC_HIST_FLUSH_ASYNC	= 1,				// 別スレッドで書く（次のFlushAllTextOutで完了を待つ）
+	NC_HIST_FLUSH_SKIP	= 2					// 書かない（直後にもう一度呼ぶ場合）
+} NcHistFlushMode;
+
 // FlushMonth / FlushMonthProbability の mode（月別確率画像出力有無）
 typedef enum {
 	PROB_IMAGE_SKIP		= 0,				// 月別確率画像を出力しない
@@ -623,13 +630,13 @@ typedef struct {
 	//	 インデックス規則: [pixel * nCntThresholds + threshold]（pixel-majorレイアウト）
 	//	 nAnalProb=1: 閾値以下のみ（pCountsA/pCountsM）
 	//	 nAnalProb=2: 閾値以上のみ（pCountsA/pCountsMをhi用途で兼用）
-	//	 nAnalProb=3: 以下/以上の両方（hi側はpCountsA_hi/pCountsM_hi）
+	//	 nAnalProb=3: 以下/以上の両方（pCountsA/pCountsMはlo。hiは画素ごとの有効回数pValidA/pValidMから引いて求める）
 	uint32_t*		pCountsA;						// 全期間カウント(lo)      PROB_ANNUAL=1時のみ確保。未確保nullptrは正常
 	uint32_t		nValidA;						// 全期間有効ステップ数
 	uint16_t*		pCountsM;						// 月次カウント(lo)。nAnalProb==0では未確保nullptrが正常
 	uint32_t		nValidM;						// 月次有効ステップ数
-	uint32_t*		pCountsA_hi;					// 全期間カウント(hi)      nAnalProb=3かつPROB_ANNUAL=1時のみ。未確保nullptrは正常
-	uint16_t*		pCountsM_hi;					// 月次カウント(hi)        nAnalProb=3時のみ。nAnalProb=2ではpCountsMをhi用途で兼用
+	uint32_t*		pValidA;						// 画素別の全期間有効回数 [total_allocated_pix] nAnalProb=3かつPROB_ANNUAL=1時のみ。未確保nullptrは正常
+	uint16_t*		pValidM;						// 画素別の月次有効回数 [total_allocated_pix]   nAnalProb=3時のみ。未確保nullptrは正常
 	uint64_t		nTotalSteps;					// 累積ステップ数
 	uint32_t		nvLandCount[OBTAIN_AREA];		// 陸地点数（0:全エリア、1～17:エリアINDEX+1）
 	// 月別統計値（ProvInitMonth()で初期化）========================================================
@@ -664,7 +671,7 @@ typedef struct {
 	// POI別境界面重心追跡用ワークバッファ
 	int				nPOIs;											// 解決済みPOI数
 	LocPoint		poiDefs[POI_MAX];								// 解決済みPOI定義（nPx/nPyはDEMグリッド座標）
-	uint8_t*		pPoiVisit;										// BFS訪問済みマーク [total_allocated_pix]
+	uint16_t*		pPoiVisit;										// BFS訪問済みマーク [total_allocated_pix]（bit c=閾値c）
 } AreaStats;
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -692,11 +699,16 @@ typedef struct MultiPool_t {
 	int				nBatchNext;						// 次にバッチ処理を開始すべき step 番号
 	int				batchSlots[SHTEMP_SLOTS_MAX];	// 現バッチで使用する mShtTemp/mBoundPacked のスロット番号
 	int				nBatchN;						// 現バッチ実サイズ（1..nParallelSlices）
+	int				nBatchPos;						// 現バッチ内の位置（0=先頭、-1=複数時刻並列処理ではない）。集計の有無によらず更新
+	// エリア統計用（CalcBoundaryMaskAndCollectMulti で集計し、CalcAreaStat で使う）-----------------
+	bool			bAreaBitsReady;					// 現バッチの下2つが有効か
+	uint16_t		aBoundBits[SHTEMP_SLOTS_MAX][OBTAIN_AREA];	// 時刻×エリア別: 境界がある閾値のビット
+	uint32_t		aMissCnt[SHTEMP_SLOTS_MAX][OBTAIN_AREA];	// 時刻×エリア別: 欠測ピクセル数
 
 	// 状態アクセサ・遷移メソッド（C++ inline。C互換POD構造は保持）------------------------------
 	inline bool IsActive()    const { return nMultiSubStep >= 0; }
 	inline int  SubStep()     const { return nMultiSubStep; }
-	inline void Reset()             { nMultiSubStep = -1; nBatchNext = 0; nBatchN = 0; }
+	inline void Reset()             { nMultiSubStep = -1; nBatchNext = 0; nBatchN = 0; nBatchPos = -1; bAreaBitsReady = false; }
 	inline void Activate()          { nMultiSubStep = 0; }
 	inline void Advance()           { nMultiSubStep++; }
 	inline void Deactivate()        { nMultiSubStep = -1; }
@@ -1275,6 +1287,32 @@ inline bool HasBoundaryMaskSurface(const DataAnal& AN)
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	AddAreaBits
+// [機能]	1画素の「境界がある閾値のビット」と「欠測」を、全域と所属エリアへ加える
+// [引数]	pBits		: [in/out] エリア別の境界ビット [OBTAIN_AREA]
+//			pMiss		: [in/out] エリア別の欠測ピクセル数 [OBTAIN_AREA]
+//			areaBits	: エリア所属ビットマスク
+//			boundBits	: 境界ビット（bit c=閾値c）。欠測の画素では使わない
+//			bMiss		: true=欠測の画素
+// [戻値]	なし
+// [備考]	CalcAreaStat と CalcBoundaryMaskAndCollectMulti で共用する
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+inline void AddAreaBits(uint16_t* pBits, uint32_t* pMiss, uint32_t areaBits, uint16_t boundBits, bool bMiss)
+{
+	const uint16_t	nOr		= bMiss ? 0 : boundBits;
+	const uint32_t	nAdd	= bMiss ? 1 : 0;
+	pBits[AREA_DEF_MAX]	|= nOr;
+	pMiss[AREA_DEF_MAX]	+= nAdd;
+	while (areaBits)
+	{
+		const int	ai	= __builtin_ctz(areaBits);
+		pBits[ai]	|= nOr;
+		pMiss[ai]	+= nAdd;
+		areaBits	&= areaBits - 1;
+	}
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	HasMonthlyProbCounts
 // [機能]	月別確率カウント面が確保済みかを判定する
 // [引数]	AN	: 解析バッファ
@@ -1796,7 +1834,7 @@ CHsString GetRunMonthString(const ConfigRun& RCFG);
 CHsString GetRunStemName(const ConfigCore& CFG, const ConfigRun& RCFG);	// 出力名共通ステム（Phase7-C3d）
 // 一括呼び出し関数=================================================================================
 void InitProcTimeMeas(const ConfigCore&  CFG, const ConfigRun& RCFG);
-int FlushAllTextOut();
+int FlushAllTextOut(NcHistFlushMode nHistMode = NC_HIST_FLUSH_SYNC);
 void InitAllTextOut(const ConfigCore& CFG, const ConfigRun& RCFG);
 void InitHourlyStatNC(const ConfigCore& CFG, const ConfigRun& RCFG, const DataAnal& AN);
 void OutputAnalysisSummary(const DataDEM& DEM, const DataAMeDAS& AMD, const DataAnal& AN, const ConfigCore& CFG, const ConfigRun& RCFG);

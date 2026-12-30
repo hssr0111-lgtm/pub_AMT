@@ -9,6 +9,7 @@
 //	備考		:	バッファリングしながら保存する
 //					デフォルトでは毎月の処理後にFlushを想定
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+#include <mutex>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -137,6 +138,9 @@ protected:
 		CheckNcResult(nc_close(closeNcid), "nc_close");
 		return !write_error_;
 	}
+
+	// netCDF（HDF5）は同時に1つのスレッドしか使えないので、書出しの間はこのロックを持つ
+	static inline std::mutex	s_mtxNetCDF;
 
 private:
 	bool		write_error_		= false;
@@ -376,6 +380,7 @@ public:
 		if (filename_.empty())		{	return true;	}
 		if (buffered_times_ == 0)	{	return true;	}
 
+		std::lock_guard<std::mutex>	lock(s_mtxNetCDF);
 		if (!file_initialized_)
 		{
 			ncid_ = -1;

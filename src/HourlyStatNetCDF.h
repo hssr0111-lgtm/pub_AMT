@@ -13,6 +13,9 @@
 #include <cstring>
 #include <cstdint>
 #include <ctime>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 extern "C" {
 #include <netcdf.h>
@@ -182,6 +185,7 @@ public:
 		if (HasWriteError())	{	return false;	}
 		if (filename_.empty() || buffered_times_ == 0)	{	return true;	}
 
+		std::lock_guard<std::mutex>	lock(s_mtxNetCDF);
 		if (!file_initialized_)
 		{
 			ncid_ = -1;
@@ -700,6 +704,7 @@ public:
 		if (HasWriteError())	{	return false;	}
 		if (filename_.empty() || buffered_times_ == 0)	{	return true;	}
 
+		std::lock_guard<std::mutex>	lock(s_mtxNetCDF);
 		if (!file_initialized_)
 		{
 			ncid_ = -1;
@@ -1279,8 +1284,14 @@ public:
 	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	void AddStep(int y, int m, int d, int h, const uint32_t* pHistHourSrc, int nUserAreas)
 	{
-		if (HasWriteError())	{	return;	}
-		if (filename_.empty())	{	return;	}
+		// 別スレッドで書出し中はエラー状態を読まない（結果は次のWaitAsync後に分かる）
+		if (!thrWrite_.joinable() && HasWriteError())	{	return;	}
+		if (filename_.empty())							{	return;	}
+		// 満杯なら、追加する前に書き出す（ちょうど1か月分で満杯になった時は、月末の書出しに任せる）
+		if (buffered_times_ >= buffer_capacity_ && !Flush())
+		{
+			return;
+		}
 
 		times_.push_back(ToUnixTime(y, m, d, h));
 		const size_t base = buffered_times_ * (size_t)nAreas_ * nBins_;
@@ -1302,17 +1313,70 @@ public:
 		}
 
 		buffered_times_++;
-		if (buffered_times_ >= buffer_capacity_)	{	Flush();	}
 	}
 
 	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-	// [機能]	バッファをファイルへ書き出し（FlushAllTextOut から毎月呼ぶ）
+	// [機能]	別スレッドの書出しが終わるまで待つ（書出し中でなければすぐ戻る）
+	// [備考]	エラー状態（HasWriteError等）は、本関数の後で読むこと
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	void WaitAsync()
+	{
+		if (thrWrite_.joinable())	{	thrWrite_.join();	}
+	}
+
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	// [機能]	バッファをファイルへ書き出し、終わるまで待つ
+	// [戻値]	true:成功または書くものがない、false:失敗
 	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 	bool Flush()
 	{
-		if (HasWriteError())	{	return false;	}
-		if (filename_.empty() || buffered_times_ == 0)	{	return true;	}
+		if (!TakeBuffer())	{	return !HasWriteError();	}
+		return WriteBuffer();
+	}
 
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	// [機能]	バッファをファイルへ書き出す処理を別スレッドで始め、すぐ戻る
+	// [備考]	次にWaitAsync／Flush／Resetを呼ぶと、終わるまで待つ。スレッドを作れない時はその場で書く
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	void FlushAsync()
+	{
+		if (!TakeBuffer())	{	return;	}
+		try
+		{
+			thrWrite_ = std::thread([this]() { WriteBuffer(); });
+		}
+		catch (const std::system_error&)
+		{
+			WriteBuffer();
+		}
+	}
+
+private:
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	// [機能]	追加用のバッファを書出し用のバッファへ移す（前回の書出しが終わるまで待つ）
+	// [戻値]	true:書くものがある、false:書くものがないか、書込みエラーがある
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	bool TakeBuffer()
+	{
+		WaitAsync();
+		if (HasWriteError())								{	return false;	}
+		if (filename_.empty() || buffered_times_ == 0)		{	return false;	}
+		write_times_.swap(times_);
+		write_count_.swap(count_buffer_);
+		write_steps_	= buffered_times_;
+		buffered_times_	= 0;
+		times_.clear();
+		count_buffer_.clear();
+		return true;
+	}
+
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	// [機能]	書出し用のバッファをファイルへ書く（TakeBufferの後に呼ぶ）
+	// [戻値]	true:成功、false:失敗
+	//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+	bool WriteBuffer()
+	{
+		std::lock_guard<std::mutex>	lock(s_mtxNetCDF);
 		if (!file_initialized_)
 		{
 			ncid_ = -1;
@@ -1342,8 +1406,8 @@ public:
 		// time 書込================================================================================
 		{
 			size_t start[1] = { file_time_offset_ };
-			size_t count[1] = { buffered_times_ };
-			if (!CheckNcResult(nc_put_vara_longlong(ncid_, var_time_, start, count, (const long long*)times_.data()), "nc_put_vara_longlong(time)"))
+			size_t count[1] = { write_steps_ };
+			if (!CheckNcResult(nc_put_vara_longlong(ncid_, var_time_, start, count, (const long long*)write_times_.data()), "nc_put_vara_longlong(time)"))
 			{
 				CloseNcFile(ncid_);
 				return false;
@@ -1353,8 +1417,8 @@ public:
 		// count 書込 [time × area × bin]=========================================================
 		{
 			size_t start[3] = { file_time_offset_, 0, 0 };
-			size_t count[3] = { buffered_times_, (size_t)nAreas_, (size_t)nBins_ };
-			if (!CheckNcResult(nc_put_vara_uint(ncid_, var_count_, start, count, count_buffer_.data()), "nc_put_vara_uint(count)"))
+			size_t count[3] = { write_steps_, (size_t)nAreas_, (size_t)nBins_ };
+			if (!CheckNcResult(nc_put_vara_uint(ncid_, var_count_, start, count, write_count_.data()), "nc_put_vara_uint(count)"))
 			{
 				CloseNcFile(ncid_);
 				return false;
@@ -1366,15 +1430,11 @@ public:
 			return false;
 		}
 
-		file_time_offset_ += buffered_times_;
-		buffered_times_   = 0;
-		times_.clear();
-		count_buffer_.clear();
+		file_time_offset_ += write_steps_;
 
 		return true;
 	}
 
-private:
 	bool DefineFile()
 	{
 		int dim_time, dim_area, dim_bin, dim_name;
@@ -1550,6 +1610,11 @@ private:
 	size_t                  file_time_offset_;
 	bool                    file_initialized_;
 	size_t                  buffer_capacity_;
+	// 別スレッドでの書出し用（書出し中は、書出しスレッドだけが触る）
+	std::vector<int64_t>    write_times_;
+	std::vector<uint32_t>   write_count_;
+	size_t                  write_steps_ = 0;
+	std::thread             thrWrite_;
 
 	std::vector<int32_t>    area_ids_;
 	std::vector<char>       area_names_;

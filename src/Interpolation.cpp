@@ -442,8 +442,8 @@ typedef struct {
 	const int16_t*	thrScaled;					// 閾値リスト（AN.ring.nvThresholdsScaled、HSS_GRD_FAC_TEMP倍・昇順）
 	int				nThr;						// 有効閾値数
 	int				nAnalProb;					// 確率方向（0:なし 1:lo 2:hi[pCountsM兼用] 3:両方）
-	uint16_t*		pCountsM;					// 確率loカウント面。nullptr可
-	uint16_t*		pCountsM_hi;				// 確率hiカウント面（nAnalProb=3時のみ非nullptr）
+	uint16_t*		pCountsM;					// 確率カウント面（lo、nAnalProb=2ではhi）。nullptr可
+	uint16_t*		pValidM;					// 画素別の有効回数（nAnalProb=3時のみ非nullptr。hi＝有効回数－lo）
 } CollectCtx;
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -509,7 +509,7 @@ static inline void CollectPixelStats(const CollectCtx& C, size_t fullIdx, int16_
 			ab &= ab - 1;
 		}
 	}
-	// 確率累積（lo: T<閾値 降順+break / hi: T≥閾値 昇順+break）------------------------------------
+	// 確率累積（lo: T<閾値 降順+break / hi: T≥閾値 昇順+break。両方の時はloと有効回数だけ数える）-
 	if (C.pCountsM)
 	{
 		if (C.nAnalProb != 2)
@@ -523,17 +523,20 @@ static inline void CollectPixelStats(const CollectCtx& C, size_t fullIdx, int16_
 				C.pCountsM[fullIdx * C.nThr + c]++;
 			}
 		}
-		if (C.nAnalProb != 1)
+		else
 		{
-			uint16_t*	pCntHi	= C.pCountsM_hi ? C.pCountsM_hi : C.pCountsM;	// DIR=2はloバッファ兼用
 			for (int c = 0; c < C.nThr; c++)
 			{
 				if (sVal < C.thrScaled[c])
 				{
 					break;
 				}
-				pCntHi[fullIdx * C.nThr + c]++;
+				C.pCountsM[fullIdx * C.nThr + c]++;
 			}
+		}
+		if (C.pValidM)
+		{
+			C.pValidM[fullIdx]++;
 		}
 	}
 }
@@ -1525,7 +1528,7 @@ static void InterpolationMain(const DataDEM& DEM, DataAMeDAS& DT, DataAnal& AN, 
 	const bool	bKrigingOK	= (AN.interp.method == INTERP_KRIGING_OK);
 	// 確率累積は1回目（高度補正あり）のみ
 	uint16_t*	pCountsM	= AN.prob.pCountsM;
-	uint16_t*	pCountsM_hi	= AN.prob.pCountsM_hi;
+	uint16_t*	pValidM		= AN.prob.pValidM;
 
 	// 気温統計用スレッドローカルヒストグラム（AN.area.pTlHistPoolを再利用、calloc/free廃止）
 	// tlHistレイアウト: [0～nHstAreas-1]=エリア別, [nHstAllIdx]=全域
@@ -1578,7 +1581,7 @@ static void InterpolationMain(const DataDEM& DEM, DataAMeDAS& DT, DataAnal& AN, 
 		CCTX.nThr			= nThr;
 		CCTX.nAnalProb		= CFG.anal.nAnalProb;
 		CCTX.pCountsM		= pCountsM;
-		CCTX.pCountsM_hi	= pCountsM_hi;
+		CCTX.pValidM		= pValidM;
 		// ピクセル単位の計算=======================================================================
 		// ここが速度の試行ポイント
 		#pragma omp for schedule(dynamic, 1024)
@@ -2196,7 +2199,7 @@ void CalcBoundaryMaskAndCollect(const DataDEM& DEM, DataAnal& AN, const ConfigCo
 		CCTX.nThr			= nThr;
 		CCTX.nAnalProb		= CFG.anal.nAnalProb;
 		CCTX.pCountsM		= bProb ? AN.prob.pCountsM : nullptr;
-		CCTX.pCountsM_hi	= AN.prob.pCountsM_hi;
+		CCTX.pValidM		= AN.prob.pValidM;
 
 		#pragma omp for schedule(static)
 		for (int i = 0; i < AN.nLandCount; i++)
@@ -2363,7 +2366,7 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 	}
 
 	const bool		bAreaMask	= (AN.area.pAreaMask != nullptr);
-	// 確率のlo/hi方向判定はCollectPixelStats（カーネル）内のnAnalProb分岐に集約（P3-1）
+	const bool		bAreaBits	= bBoundMask && bAreaCnt;	// CalcAreaStat用の境界の有無・欠測数も集計する
 
 	const int		nHstAreas	= CFG.area.nAreas;
 	const int		nHstAllIdx	= nHstAreas;
@@ -2409,6 +2412,12 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 	}
 	const __m512i	vThrI		= _mm512_loadu_si512((__m512i*)thrI16);
 	const __mmask32	mValid32	= (nThr >= 16) ? 0x0000FFFF : (uint32_t)((1u << nThr) - 1);
+	const __m256i	vThrHalf	= _mm512_castsi512_si256(vThrI);	// 閾値は16個以下なので前半だけ使う
+	const __m256i	vOne		= _mm256_set1_epi16(1);
+
+	AN.multi.bAreaBitsReady		= bAreaBits;
+	memset(AN.multi.aBoundBits, 0, sizeof(AN.multi.aBoundBits));
+	memset(AN.multi.aMissCnt,   0, sizeof(AN.multi.aMissCnt));
 
 	// ③ 並列ループ（pShts[b] × nBatch を 1 パスで処理）==========================================
 	#pragma omp parallel
@@ -2431,6 +2440,9 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 		{
 			InitTlStat(tlStat, nBatch * OBTAIN_AREA);
 		}
+		// エリア別の境界の有無・欠測数（CalcAreaStat用）-----------------------------------------
+		uint16_t	tlBoundBits[SHTEMP_SLOTS_MAX][OBTAIN_AREA]	= {};
+		uint32_t	tlMissCnt[SHTEMP_SLOTS_MAX][OBTAIN_AREA]	= {};
 		// 集計カーネルコンテキスト（バッチ別、ループ不変、P3-1）----------------------------------
 		CollectCtx	vCCTX[SHTEMP_SLOTS_MAX];
 		for (int b = 0; b < nBatch; b++)
@@ -2444,8 +2456,8 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 			vCCTX[b].thrScaled		= AN.ring.nvThresholdsScaled;
 			vCCTX[b].nThr			= nThr;
 			vCCTX[b].nAnalProb		= CFG.anal.nAnalProb;
-			vCCTX[b].pCountsM		= bProb ? AN.prob.pCountsM : nullptr;
-			vCCTX[b].pCountsM_hi	= AN.prob.pCountsM_hi;
+			vCCTX[b].pCountsM		= nullptr;		// 確率は下のループで全時刻をまとめて数える
+			vCCTX[b].pValidM		= nullptr;
 		}
 
 		#pragma omp for schedule(static)
@@ -2456,6 +2468,8 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 			const int		x			= (int)(idx % nWA);
 			const int		y			= (int)(idx / nWA);
 			const uint32_t	areaBits	= bAreaMask ? AN.area.pAreaMask[idx] : 0;
+			__m256i			vCntLo		= _mm256_setzero_si256();	// 閾値別: T<閾値 の時刻数
+			int				nVal		= 0;						// 有効な時刻数
 
 			// 複数時間の同時解析-------------------------------------------------------------------
 			for (int b = 0; b < nBatch; b++)
@@ -2463,20 +2477,64 @@ void CalcBoundaryMaskAndCollectMulti(const DataDEM& DEM, DataAnal& AN, const Con
 				const int16_t sVal = pShts[b][idx];
 				if (sVal == INT16_MIN)
 				{
+					if (bAreaBits)
+					{
+						AddAreaBits(tlBoundBits[b], tlMissCnt[b], areaBits, 0, true);
+					}
 					continue;
 				}
 
 				// LoopTask1:CalcBoundaryMask（mBoundPacked確保時のみ、共通ヘルパへ集約 8-1）-------
 				if (pPackeds[b])
 				{
-					pPackeds[b][idx] = CalcBoundaryBits(pShts[b], idx, x, y, nW, nH, nWA, DEM.pSeaMask, sVal, vThrI, mValid32);
+					const uint16_t	nBits	= CalcBoundaryBits(pShts[b], idx, x, y, nW, nH, nWA, DEM.pSeaMask, sVal, vThrI, mValid32);
+					pPackeds[b][idx] = nBits;
+					if (nBits && bAreaBits)
+					{
+						AddAreaBits(tlBoundBits[b], tlMissCnt[b], areaBits, nBits, false);
+					}
 				}
 
-				// LoopTask2:統計・面積カウント・確率の集計（共通カーネル、P3-1）-------------------
+				// LoopTask2:統計・面積カウントの集計（共通カーネル、P3-1）-------------------------
 				CollectPixelStats(vCCTX[b], idx, sVal, areaBits);
+
+				// LoopTask3:確率（全時刻分を数えてから、画素ごとに1回だけ加算する）----------------
+				if (bProb)
+				{
+					const __mmask16	mLo	= _mm256_mask_cmplt_epi16_mask((__mmask16)mValid32, _mm256_set1_epi16(sVal), vThrHalf);
+					vCntLo = _mm256_mask_add_epi16(vCntLo, mLo, vCntLo, vOne);
+					nVal++;
+				}
+			}
+			// 確率カウント面への加算（nAnalProb=2は T>=閾値 の時刻数＝有効な時刻数－lo）-----------
+			if (nVal > 0)
+			{
+				uint16_t*		pCnt	= AN.prob.pCountsM + idx * nThr;
+				const __m256i	vAdd	= (CFG.anal.nAnalProb == 2) ? _mm256_sub_epi16(_mm256_set1_epi16((short)nVal), vCntLo) : vCntLo;
+				const __m256i	vOld	= _mm256_maskz_loadu_epi16((__mmask16)mValid32, pCnt);
+				_mm256_mask_storeu_epi16(pCnt, (__mmask16)mValid32, _mm256_add_epi16(vOld, vAdd));
+				if (AN.prob.pValidM)
+				{
+					AN.prob.pValidM[idx] += (uint16_t)nVal;
+				}
 			}
 		}
 
+		// エリア別の境界の有無・欠測数のマージ-----------------------------------------------------
+		if (bAreaBits)
+		{
+			#pragma omp critical
+			{
+				for (int b = 0; b < nBatch; b++)
+				{
+					for (int a = 0; a < OBTAIN_AREA; a++)
+					{
+						AN.multi.aBoundBits[b][a]	|= tlBoundBits[b][a];
+						AN.multi.aMissCnt[b][a]		+= tlMissCnt[b][a];
+					}
+				}
+			}
+		}
 		// AreaCnt スレッドローカル → pMultiAreaCntPool マージ-------------------------------------
 		if (bAreaCnt && tlAreaCnt)
 		{

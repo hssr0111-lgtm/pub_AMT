@@ -8,7 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <math.h>
+#include <atomic>
+#include <memory>
+#include <vector>
 #include <immintrin.h>
 #include <png.h>
 #include <zlib.h>
@@ -283,31 +287,97 @@ static uint32_t calcChunkCRC(const char* type, const uint8_t* data, uint32_t len
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	writeChunk
-// [機能]	PNGチャンクを1つ書き込む。
-// [引数]	fp		: 出力FILE*
+// [関数]	putChunk
+// [機能]	PNGチャンクを1つメモリへ書き込む。
+// [引数]	p		: 書込先（len+12 byte以上）
 //			type	: チャンク種別（4文字）
 //			data	: チャンクデータ（len=0の場合はNULL可）
 //			len		: データ長[byte]
 //			crc		: calcChunkCRC で計算済みのCRC
-// [戻値]	true:正常、false:書込失敗
+// [戻値]	書き込んだチャンクの直後の位置
 // [備考]	なし
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-static bool writeChunk(FILE* fp, const char* type, const uint8_t* data, uint32_t len, uint32_t crc)
+static uint8_t* putChunk(uint8_t* p, const char* type, const uint8_t* data, uint32_t len, uint32_t crc)
 {
-	uint8_t	head[8], tail[4];
-	putBE32(head, len);
-	memcpy(head + 4, type, 4);
-	putBE32(tail, crc);
-	if (fwrite(head, 1, sizeof(head), fp) != sizeof(head))
+	putBE32(p, len);
+	memcpy(p + 4, type, 4);
+	if (len > 0)
+	{
+		memcpy(p + 8, data, len);
+	}
+	putBE32(p + 8 + len, crc);
+	return p + 12 + len;
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	writePngFile
+// [機能]	圧縮済みブロックからPNGファイルの全内容をメモリ上に組み立て、1回の書込で保存する。
+// [引数]	path	: 出力ファイル名（フルパス）
+//			SRC		: 行生成元（画像サイズ・パレットを参照）
+//			nLevel	: zlib圧縮レベル（zlibヘッダの選択に使用）
+//			pBlk	: 圧縮済みブロック [nBlocks]
+//			nBlocks	: ブロック数
+// [戻値]	true:正常、false:メモリ確保または書込の失敗
+// [備考]	1ブロック=1 IDATチャンク。zlibヘッダとAdler32は個別のIDATチャンクで付与する。
+//			複数のスレッドから、別々のファイルに対して同時に呼んでよい。
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static bool writePngFile(const char* path, const PngRowSource& SRC, int nLevel, const PngBlock* pBlk, int nBlocks)
+{
+	static const uint8_t	SIG[8]		= { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	const uint8_t			zhead[2]	= { 0x78, (uint8_t)(nLevel == 1 ? 0x01 : 0x9C) };
+	uint8_t					ihdr[13]	= {};
+	uint8_t					ztail[4];
+	putBE32(ihdr, (uint32_t)SRC.nWidth);
+	putBE32(ihdr + 4, (uint32_t)SRC.nHeight);
+	ihdr[8]		= 8;														// ビット深度
+	ihdr[9]		= SRC.pPalette ? PNG_COLOR_TYPE_PALETTE : PNG_COLOR_TYPE_GRAY;
+
+	// 全体のサイズとAdler32========================================================================
+	size_t	nTotal	= sizeof(SIG) + 5 * 12 + sizeof(ihdr) + sizeof(zhead) + sizeof(ztail) + 768;
+	uLong	nAdler	= 1L;
+	for (int b = 0; b < nBlocks; b++)
+	{
+		nTotal	+= (size_t)pBlk[b].nSize + 12;
+		nAdler	= adler32_combine(nAdler, pBlk[b].nAdler, (z_off_t)pBlk[b].nRaw);
+	}
+	putBE32(ztail, (uint32_t)nAdler);
+
+	// 組み立て=====================================================================================
+	uint8_t*	pFile	= (uint8_t *)malloc(nTotal);
+	if (!pFile)
 	{
 		return false;
 	}
-	if (len > 0 && fwrite(data, 1, len, fp) != len)
+	memcpy(pFile, SIG, sizeof(SIG));
+	uint8_t*	p	= pFile + sizeof(SIG);
+	p	= putChunk(p, "IHDR", ihdr, sizeof(ihdr), calcChunkCRC("IHDR", ihdr, sizeof(ihdr)));
+	if (SRC.pPalette)
 	{
-		return false;
+		p	= putChunk(p, "PLTE", SRC.pPalette, 768, calcChunkCRC("PLTE", SRC.pPalette, 768));
 	}
-	return fwrite(tail, 1, sizeof(tail), fp) == sizeof(tail);
+	p	= putChunk(p, "IDAT", zhead, sizeof(zhead), calcChunkCRC("IDAT", zhead, sizeof(zhead)));
+	for (int b = 0; b < nBlocks; b++)
+	{
+		p	= putChunk(p, "IDAT", pBlk[b].pData, pBlk[b].nSize, pBlk[b].nCRC);
+	}
+	p	= putChunk(p, "IDAT", ztail, sizeof(ztail), calcChunkCRC("IDAT", ztail, sizeof(ztail)));
+	p	= putChunk(p, "IEND", nullptr, 0, calcChunkCRC("IEND", nullptr, 0));
+
+	// 一括保存=====================================================================================
+	const size_t	nSize	= (size_t)(p - pFile);
+	FILE*			fp		= fopen(path, "wb");
+	bool			bOK		= (fp != nullptr);
+	if (bOK)
+	{
+		setvbuf(fp, nullptr, _IONBF, 0);
+		bOK	= (fwrite(pFile, 1, nSize, fp) == nSize);
+		if (fclose(fp) != 0)
+		{
+			bOK = false;
+		}
+	}
+	free(pFile);
+	return bOK;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -315,160 +385,226 @@ static bool writeChunk(FILE* fp, const char* type, const uint8_t* data, uint32_t
 //---------------------------------------------------------------------------------------------------------------------
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	CHsOutputPNG::saveParallel8
-// [機能]	行ブロック単位で行生成とzlib圧縮を並列実行し、8bit PNGを出力する。
-// [引数]	path	: 出力ファイル名（フルパス）
-//			SRC		: 行生成元
-// [戻値]	0:正常、-1:異常
-// [備考]	各ブロックを独立したraw deflateとして圧縮し（末尾以外はZ_SYNC_FLUSHでbyte境界に揃える）、
-//			1ブロック=1 IDATチャンクで順に連結する。zlibヘッダとAdler32は個別のIDATチャンクで付与する。
-//			圧縮が全て成功してからファイルを作成する。
+// [機能]	1枚以上の8bit PNGを、行ブロック単位で行生成とzlib圧縮を並列実行して出力する。
+// [引数]	pJob	: 保存内容 [nJobs]。結果は nResult に入る
+//			nJobs	: 枚数
+// [戻値]	なし
+// [備考]	各ブロックを独立したraw deflateとして圧縮する（末尾以外はZ_SYNC_FLUSHでbyte境界に揃える）。
+//			全画像のブロックを1つの動的な並列ループで処理し、画像の最後のブロックを終えたスレッドがファイルを保存する。
+//			圧縮が全て成功した画像だけファイルを作成する。
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-int CHsOutputPNG::saveParallel8(const char* path, const PngRowSource& SRC)
+void CHsOutputPNG::saveParallel8(PngSaveJob* pJob, int nJobs)
 {
-	if (!path || SRC.nWidth < 1 || SRC.nHeight < 1 || SRC.nRowStride < SRC.nWidth)
+	// 画像ごとの作業状態===========================================================================
+	struct ImageWork
 	{
-		return -1;
-	}
-	// ブロック分割=================================================================================
-	const size_t	nLine		= (size_t)SRC.nWidth + 1;				// フィルタ種別1byte＋画素
-	const int		nRows		= (int)(PNG_PARALLEL_BLOCK_SIZE / nLine) + 1;
-	const int		nBlocks		= (SRC.nHeight - 1) / nRows + 1;
-	const int		nLevel		= (m_nPngMode > 1) ? 1 : Z_DEFAULT_COMPRESSION;
-	const bool		bUseSht		= (SRC.pDAT && SRC.pDAT->nSrcType == CM_SRC_INT16_SCALED && SRC.pDAT->pShtSrcData);
-	int				nErr		= 0;
-
-	PngBlock*		pBlk		= (PngBlock *)calloc(nBlocks, sizeof(PngBlock));
-	if (!pBlk)
+		size_t					nLine;			// 1行のbyte数（フィルタ種別1byte＋画素）
+		int						nRows;			// 1ブロックの行数
+		int						nBlocks;		// ブロック数
+		int						nLevel;			// zlib圧縮レベル
+		bool					bUseSht;		// int16ソースか
+		std::vector<PngBlock>	vBlk;			// 圧縮済みブロック
+		std::atomic<int>		nRemain;		// 未処理のブロック数
+		std::atomic<int>		nErr;			// 失敗したブロックの有無
+	};
+	std::unique_ptr<ImageWork[]>	pWork(new ImageWork[nJobs]);
+	std::vector<std::pair<int, int>>	vTask;	// 処理順のリスト（画像番号, ブロック番号）
+	size_t	nMaxRaw		= 0;					// 圧縮前の最大ブロックサイズ
+	size_t	nMaxStride	= 0;
+	int		nMaxWidth	= 0;
+	for (int j = 0; j < nJobs; j++)
 	{
-		return -1;
+		const PngRowSource&	SRC	= pJob[j].SRC;
+		ImageWork&			W	= pWork[j];
+		pJob[j].nResult	= -1;
+		if (!pJob[j].pPNG || !pJob[j].pszPath || SRC.nWidth < 1 || SRC.nHeight < 1 || SRC.nRowStride < SRC.nWidth)
+		{
+			continue;
+		}
+		W.nLine		= (size_t)SRC.nWidth + 1;
+		W.nRows		= (int)(PNG_PARALLEL_BLOCK_SIZE / W.nLine) + 1;
+		W.nBlocks	= (SRC.nHeight - 1) / W.nRows + 1;
+		W.nLevel	= (pJob[j].pPNG->m_nPngMode > 1) ? 1 : Z_DEFAULT_COMPRESSION;
+		W.bUseSht	= (SRC.pDAT && SRC.pDAT->nSrcType == CM_SRC_INT16_SCALED && SRC.pDAT->pShtSrcData);
+		W.vBlk.assign(W.nBlocks, PngBlock{});
+		W.nRemain	= W.nBlocks;
+		W.nErr		= 0;
+		for (int b = 0; b < W.nBlocks; b++)
+		{
+			vTask.emplace_back(j, b);
+		}
+		nMaxRaw		= (W.nLine * W.nRows > nMaxRaw) ? W.nLine * W.nRows : nMaxRaw;
+		nMaxStride	= ((size_t)SRC.nRowStride > nMaxStride) ? (size_t)SRC.nRowStride : nMaxStride;
+		nMaxWidth	= (SRC.nWidth > nMaxWidth) ? SRC.nWidth : nMaxWidth;
+	}
+	if (vTask.empty())
+	{
+		return;
 	}
 
-	// 行生成＋圧縮（ブロック並列）=================================================================
-	#pragma omp parallel reduction(|:nErr)
+	// 行生成＋圧縮（全画像のブロックを並列処理）====================================================
+	#pragma omp parallel
 	{
 		z_stream	zs;
+		int			nCurLevel	= INT_MIN;		// zsの現在の圧縮レベル（INT_MIN:未初期化）
+		uLong		nBound		= 0;
+		uint8_t*	pOut		= nullptr;
+		uint8_t*	pRaw		= (uint8_t *)_mm_malloc(nMaxRaw, 64);
+		uint8_t*	row			= (uint8_t *)_mm_malloc(nMaxStride + 16, 64);
+		float*		row_f		= (float *)_mm_malloc(((size_t)nMaxWidth + 16) * sizeof(float), 64);
+		const bool	bReady		= (pRaw && row && row_f);
 		memset(&zs, 0, sizeof(zs));
-		const bool	bInit	= (deflateInit2(&zs, nLevel, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK);
-		const uLong	nBound	= bInit ? deflateBound(&zs, (uLong)(nLine * nRows)) + 64 : 0;
-		uint8_t*	pRaw	= (uint8_t *)_mm_malloc(nLine * nRows, 64);
-		uint8_t*	pOut	= bInit ? (uint8_t *)_mm_malloc(nBound, 64) : nullptr;
-		uint8_t*	row		= (uint8_t *)_mm_malloc((size_t)SRC.nRowStride + 16, 64);
-		float*		row_f	= (float *)_mm_malloc(((size_t)SRC.nWidth + 16) * sizeof(float), 64);
-		const bool	bReady	= (bInit && pRaw && pOut && row && row_f);
 		if (bReady)
 		{
-			memset(row, 0, (size_t)SRC.nRowStride + 16);
+			memset(row, 0, nMaxStride + 16);
 		}
 
 		#pragma omp for schedule(dynamic)
-		for (int b = 0; b < nBlocks; b++)
+		for (int t = 0; t < (int)vTask.size(); t++)
 		{
-			if (!bReady)
+			PngSaveJob&			JOB		= pJob[vTask[t].first];
+			ImageWork&			W		= pWork[vTask[t].first];
+			const PngRowSource&	SRC		= JOB.SRC;
+			const int			b		= vTask[t].second;
+			bool				bOK		= bReady;
+
+			// 圧縮器の準備（圧縮レベルが変わった時だけ作り直す）-----------------------------------
+			if (bOK && nCurLevel != W.nLevel)
 			{
-				nErr |= 1;
-				continue;
-			}
-			// 行生成-------------------------------------------------------------------------------
-			const int	y0		= b * nRows;
-			const int	y1		= (y0 + nRows < SRC.nHeight) ? y0 + nRows : SRC.nHeight;
-			const uInt	nRaw	= (uInt)(nLine * (y1 - y0));
-			for (int y = y0; y < y1; y++)
-			{
-				if (SRC.pDAT)
+				if (nCurLevel != INT_MIN)
 				{
-					convRow8(row, *SRC.pDAT, y, bUseSht, row_f);
+					deflateEnd(&zs);
 				}
-				else if (SRC.pIndex)
+				if (pOut)
 				{
-					memcpy(row, SRC.pIndex + (size_t)y * SRC.nRowStride, SRC.nWidth);
+					_mm_free(pOut);
+					pOut = nullptr;
 				}
-				else
+				memset(&zs, 0, sizeof(zs));
+				nCurLevel	= INT_MIN;
+				bOK			= (deflateInit2(&zs, W.nLevel, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+				if (bOK)
 				{
-					buildRow8(row, y);
+					nCurLevel	= W.nLevel;
+					nBound		= deflateBound(&zs, (uLong)nMaxRaw) + 64;
+					pOut		= (uint8_t *)_mm_malloc(nBound, 64);
 				}
-				overlayRow(row, y, SRC.nWidth);
-				uint8_t*	pLine	= pRaw + nLine * (y - y0);
-				pLine[0]	= 0;											// フィルタなし
-				memcpy(pLine + 1, row, SRC.nWidth);
 			}
-			// 圧縮---------------------------------------------------------------------------------
-			const bool	bLast	= (b == nBlocks - 1);
-			deflateReset(&zs);
-			zs.next_in		= pRaw;
-			zs.avail_in		= nRaw;
-			zs.next_out		= pOut;
-			zs.avail_out	= (uInt)nBound;
-			const int	ret		= deflate(&zs, bLast ? Z_FINISH : Z_SYNC_FLUSH);
-			if (ret != (bLast ? Z_STREAM_END : Z_OK) || zs.avail_in != 0 || zs.avail_out == 0)
+			bOK	= bOK && pOut;
+
+			if (bOK)
 			{
-				nErr |= 1;
-				continue;
+				// 行生成---------------------------------------------------------------------------
+				const int	y0		= b * W.nRows;
+				const int	y1		= (y0 + W.nRows < SRC.nHeight) ? y0 + W.nRows : SRC.nHeight;
+				const uInt	nRaw	= (uInt)(W.nLine * (y1 - y0));
+				for (int y = y0; y < y1; y++)
+				{
+					if (SRC.pDAT)
+					{
+						convRow8(row, *SRC.pDAT, y, W.bUseSht, row_f);
+					}
+					else if (SRC.pIndex)
+					{
+						memcpy(row, SRC.pIndex + (size_t)y * SRC.nRowStride, SRC.nWidth);
+					}
+					else
+					{
+						JOB.pPNG->buildRow8(row, y);
+					}
+					JOB.pPNG->overlayRow(row, y, SRC.nWidth);
+					uint8_t*	pLine	= pRaw + W.nLine * (y - y0);
+					pLine[0]	= 0;										// フィルタなし
+					memcpy(pLine + 1, row, SRC.nWidth);
+				}
+				// 圧縮-----------------------------------------------------------------------------
+				const bool	bLast	= (b == W.nBlocks - 1);
+				deflateReset(&zs);
+				zs.next_in		= pRaw;
+				zs.avail_in		= nRaw;
+				zs.next_out		= pOut;
+				zs.avail_out	= (uInt)nBound;
+				const int	ret		= deflate(&zs, bLast ? Z_FINISH : Z_SYNC_FLUSH);
+				bOK	= (ret == (bLast ? Z_STREAM_END : Z_OK) && zs.avail_in == 0 && zs.avail_out != 0);
+				// 圧縮結果の保存-------------------------------------------------------------------
+				PngBlock&	BLK		= W.vBlk[b];
+				if (bOK)
+				{
+					BLK.nSize	= (uint32_t)(nBound - zs.avail_out);
+					BLK.pData	= (uint8_t *)malloc(BLK.nSize);
+					bOK			= (BLK.pData != nullptr);
+				}
+				if (bOK)
+				{
+					memcpy(BLK.pData, pOut, BLK.nSize);
+					BLK.nRaw	= nRaw;
+					BLK.nAdler	= (uint32_t)adler32(1L, pRaw, nRaw);
+					BLK.nCRC	= calcChunkCRC("IDAT", BLK.pData, BLK.nSize);
+				}
 			}
-			// 圧縮結果の保存-----------------------------------------------------------------------
-			PngBlock&	BLK		= pBlk[b];
-			BLK.nSize	= (uint32_t)(nBound - zs.avail_out);
-			BLK.pData	= (uint8_t *)malloc(BLK.nSize);
-			if (!BLK.pData)
+			if (!bOK)
 			{
-				nErr |= 1;
-				continue;
+				W.nErr = 1;
 			}
-			memcpy(BLK.pData, pOut, BLK.nSize);
-			BLK.nRaw	= nRaw;
-			BLK.nAdler	= (uint32_t)adler32(1L, pRaw, nRaw);
-			BLK.nCRC	= calcChunkCRC("IDAT", BLK.pData, BLK.nSize);
+			// この画像の最後のブロックなら、ファイルを保存してブロックを解放する-------------------
+			if (W.nRemain.fetch_sub(1) == 1)
+			{
+				if (W.nErr == 0 && writePngFile(JOB.pszPath, SRC, W.nLevel, W.vBlk.data(), W.nBlocks))
+				{
+					JOB.nResult = 0;
+				}
+				for (PngBlock& BLK : W.vBlk)
+				{
+					free(BLK.pData);
+					BLK.pData = nullptr;
+				}
+			}
 		}
 
-		if (bInit)		{	deflateEnd(&zs);	}
-		if (pRaw)		{	_mm_free(pRaw);		}
-		if (pOut)		{	_mm_free(pOut);		}
-		if (row)		{	_mm_free(row);		}
-		if (row_f)		{	_mm_free(row_f);	}
+		if (nCurLevel != INT_MIN)	{	deflateEnd(&zs);	}
+		if (pRaw)					{	_mm_free(pRaw);		}
+		if (pOut)					{	_mm_free(pOut);		}
+		if (row)					{	_mm_free(row);		}
+		if (row_f)					{	_mm_free(row_f);	}
 	}
+}
 
-	// ファイル出力=================================================================================
-	FILE*	fp	= (nErr == 0) ? fopen(path, "wb") : nullptr;
-	bool	bOK	= (fp != nullptr);
-	if (bOK)
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	CHsOutputPNG::SaveMulti8
+// [機能]	複数枚の8bit PNGをまとめて出力する。
+// [引数]	pJob	: 保存内容 [nJobs]
+//			nJobs	: 枚数
+// [戻値]	なし（1枚ごとの結果は nResult）
+// [備考]	並列エンジンは全画像を同時に処理し、libpngは1枚ずつ保存する。
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+void CHsOutputPNG::SaveMulti8(PngSaveJob* pJob, int nJobs)
+{
+	if (!pJob || nJobs < 1 || !pJob[0].pPNG)
 	{
-		static const uint8_t	SIG[8]		= { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-		const uint8_t			zhead[2]	= { 0x78, (uint8_t)(nLevel == 1 ? 0x01 : 0x9C) };
-		uint8_t					ihdr[13]	= {};
-		uint8_t					ztail[4];
-		putBE32(ihdr, (uint32_t)SRC.nWidth);
-		putBE32(ihdr + 4, (uint32_t)SRC.nHeight);
-		ihdr[8]		= 8;													// ビット深度
-		ihdr[9]		= SRC.pPalette ? PNG_COLOR_TYPE_PALETTE : PNG_COLOR_TYPE_GRAY;
-
-		bOK	= bOK && fwrite(SIG, 1, sizeof(SIG), fp) == sizeof(SIG);
-		bOK	= bOK && writeChunk(fp, "IHDR", ihdr, sizeof(ihdr), calcChunkCRC("IHDR", ihdr, sizeof(ihdr)));
-		if (SRC.pPalette)
-		{
-			bOK	= bOK && writeChunk(fp, "PLTE", SRC.pPalette, 768, calcChunkCRC("PLTE", SRC.pPalette, 768));
-		}
-		bOK	= bOK && writeChunk(fp, "IDAT", zhead, sizeof(zhead), calcChunkCRC("IDAT", zhead, sizeof(zhead)));
-		uLong	nAdler	= 1L;
-		for (int b = 0; b < nBlocks && bOK; b++)
-		{
-			nAdler	= adler32_combine(nAdler, pBlk[b].nAdler, (z_off_t)pBlk[b].nRaw);
-			bOK		= writeChunk(fp, "IDAT", pBlk[b].pData, pBlk[b].nSize, pBlk[b].nCRC);
-		}
-		putBE32(ztail, (uint32_t)nAdler);
-		bOK	= bOK && writeChunk(fp, "IDAT", ztail, sizeof(ztail), calcChunkCRC("IDAT", ztail, sizeof(ztail)));
-		bOK	= bOK && writeChunk(fp, "IEND", nullptr, 0, calcChunkCRC("IEND", nullptr, 0));
-		if (fclose(fp) != 0)
-		{
-			bOK = false;
-		}
+		return;
 	}
-
-	// 後処理=======================================================================================
-	for (int b = 0; b < nBlocks; b++)
+	if (pJob[0].pPNG->m_nEngine == PNG_ENGINE_PARALLEL)
 	{
-		free(pBlk[b].pData);
+		saveParallel8(pJob, nJobs);
+		return;
 	}
-	free(pBlk);
-	return bOK ? 0 : -1;
+	for (int j = 0; j < nJobs; j++)
+	{
+		PngSaveJob&			JOB	= pJob[j];
+		const PngRowSource&	SRC	= JOB.SRC;
+		if (SRC.pDAT)
+		{
+			JOB.nResult = JOB.pPNG->Save8(JOB.pszPath, *SRC.pDAT, SRC.pPalette);
+		}
+		else if (SRC.pIndex)
+		{
+			JOB.nResult = JOB.pPNG->SaveIndexed8(JOB.pszPath, SRC.pIndex, SRC.nWidth, SRC.nHeight, SRC.nRowStride, SRC.pPalette);
+		}
+		else
+		{
+			JOB.nResult = JOB.pPNG->SaveByBuilder8(JOB.pszPath, SRC.nWidth, SRC.nHeight, SRC.nRowStride, SRC.pPalette);
+		}
+	}
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -534,12 +670,13 @@ void CHsOutputPNG::setupHeader16(png_structp png, png_infop info, FILE* fp, int 
 // [戻値]	0:正常、-1:異常
 // [備考]	各行で変換→overlayRow(row,y,DAT.nWidth)→書込。int16ソースは内部でfloat[℃]へ復元してfloatパスを共用。
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-int CHsOutputPNG::Save8(const char* path, ConvMatrixParam& DAT, const uint8_t* palette)
+int CHsOutputPNG::Save8(const char* path, const ConvMatrixParam& DAT, const uint8_t* palette)
 {
 	if (m_nEngine == PNG_ENGINE_PARALLEL)
 	{
-		const PngRowSource	SRC	= { DAT.nWidth, DAT.nHeight, DAT.nWidth, palette, &DAT, nullptr };
-		return saveParallel8(path, SRC);
+		PngSaveJob	JOB	= { this, path, { DAT.nWidth, DAT.nHeight, DAT.nWidth, palette, &DAT, nullptr }, -1 };
+		saveParallel8(&JOB, 1);
+		return JOB.nResult;
 	}
 	FILE* fp = fopen(path, "wb");
 	if (!fp)
@@ -654,8 +791,9 @@ int CHsOutputPNG::SaveByBuilder8(const char* path, int w, int h, int alignedW, c
 {
 	if (m_nEngine == PNG_ENGINE_PARALLEL)
 	{
-		const PngRowSource	SRC	= { w, h, alignedW, palette, nullptr, nullptr };
-		return saveParallel8(path, SRC);
+		PngSaveJob	JOB	= { this, path, { w, h, alignedW, palette, nullptr, nullptr }, -1 };
+		saveParallel8(&JOB, 1);
+		return JOB.nResult;
 	}
 	FILE* fp = fopen(path, "wb");
 	if (!fp)
@@ -718,8 +856,9 @@ int CHsOutputPNG::SaveIndexed8(const char* path, const uint8_t* pIndex, int w, i
 	}
 	if (m_nEngine == PNG_ENGINE_PARALLEL)
 	{
-		const PngRowSource	SRC	= { w, h, alignedW, palette, nullptr, pIndex };
-		return saveParallel8(path, SRC);
+		PngSaveJob	JOB	= { this, path, { w, h, alignedW, palette, nullptr, pIndex }, -1 };
+		saveParallel8(&JOB, 1);
+		return JOB.nResult;
 	}
 	FILE* fp = fopen(path, "wb");
 	if (!fp)

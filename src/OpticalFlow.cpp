@@ -596,51 +596,69 @@ void CalcHornSchunckFlow(
 	// ---------------------------------------------------------------------------------------------
 	// Horn-Schunck 反復
 	// ---------------------------------------------------------------------------------------------
-	for (int iter = 0; iter < nIter; iter++)
+	// 2組の面を交互に読み書きし、反復ごとのコピーを省く（更新しない画素は両方に初期値が残る）
+	memcpy(pUold, FL.pFlowU, total * sizeof(float));
+	memcpy(pVold, FL.pFlowV, total * sizeof(float));
+	#pragma omp parallel
 	{
-		// U/V を old にコピー
-		memcpy(pUold, FL.pFlowU, total * sizeof(float));
-		memcpy(pVold, FL.pFlowV, total * sizeof(float));
-
-		#pragma omp parallel for schedule(static)
-		for (int y = 1; y < H - 1; y++)
+		float*	pS[2]	= { pUold, FL.pFlowU };
+		float*	pT[2]	= { pVold, FL.pFlowV };
+		const __m512	vA		= _mm512_set1_ps(alpha_sq);
+		const __m512	v1		= _mm512_set1_ps(1.0f);
+		for (int iter = 0; iter < nIter; iter++)
 		{
-			for (int x = 1; x < nW - 1; x++)
+			// 偶数回目は old→Flow、奇数回目は Flow→old
+			const float* __restrict	uo	= pS[iter & 1];
+			const float* __restrict	vo	= pT[iter & 1];
+			float* __restrict		un	= pS[(iter & 1) ^ 1];
+			float* __restrict		vn	= pT[(iter & 1) ^ 1];
+			#pragma omp for schedule(static)
+			for (int y = 1; y < H - 1; y++)
 			{
-				size_t ic = (size_t)y * W + x;
-				float ix = pIx[ic];
-				if (isnan(ix))
+				for (int x = 1; x < nW - 1; x += 16)
 				{
-					continue;
+					const size_t	ic	= (size_t)y * W + x;
+					const int		rem	= nW - 1 - x;
+					const __mmask16	mk	= rem >= 16 ? (__mmask16)0xFFFF : (__mmask16)((1u << rem) - 1);
+					const __m512	ix	= _mm512_maskz_loadu_ps(mk, pIx + ic);
+					const __mmask16	ma	= _mm512_mask_cmp_ps_mask(mk, ix, ix, _CMP_ORD_Q);
+					if (!ma)
+					{
+						continue;
+					}
+					// 近傍4点の平均（NaNは除外）
+					__m512	su	= _mm512_setzero_ps();
+					__m512	sv	= _mm512_setzero_ps();
+					__m512	n	= _mm512_setzero_ps();
+					const size_t	nb[4] = { ic - 1, ic + 1, ic - W, ic + W };
+					for (int k = 0; k < 4; k++)
+					{
+						const __m512	u	= _mm512_maskz_loadu_ps(mk, uo + nb[k]);
+						const __m512	v	= _mm512_maskz_loadu_ps(mk, vo + nb[k]);
+						const __mmask16	mo	= _mm512_mask_cmp_ps_mask(ma, u, v, _CMP_ORD_Q);
+						su	= _mm512_mask_add_ps(su, mo, su, u);
+						sv	= _mm512_mask_add_ps(sv, mo, sv, v);
+						n	= _mm512_mask_add_ps(n, mo, n, v1);
+					}
+					const __mmask16	mn	= _mm512_mask_cmp_ps_mask(ma, n, _mm512_setzero_ps(), _CMP_GT_OQ);
+					const __m512	ub	= _mm512_div_ps(su, n);
+					const __m512	vb	= _mm512_div_ps(sv, n);
+					const __m512	iy	= _mm512_maskz_loadu_ps(mk, pIy + ic);
+					const __m512	it	= _mm512_maskz_loadu_ps(mk, pIt + ic);
+					const __m512	P	= _mm512_add_ps(_mm512_add_ps(_mm512_mul_ps(ix, ub), _mm512_mul_ps(iy, vb)), it);
+					const __m512	D	= _mm512_add_ps(_mm512_add_ps(vA, _mm512_mul_ps(ix, ix)), _mm512_mul_ps(iy, iy));
+					const __m512	q	= _mm512_div_ps(P, D);
+					_mm512_mask_storeu_ps(un + ic, mn, _mm512_sub_ps(ub, _mm512_mul_ps(ix, q)));
+					_mm512_mask_storeu_ps(vn + ic, mn, _mm512_sub_ps(vb, _mm512_mul_ps(iy, q)));
 				}
-
-				size_t il = ic - 1, ir = ic + 1;
-				size_t iu = ic - W, id = ic + W;
-
-				// 近傍4点の平均（NaNは除外）
-				float su = 0.0f, sv = 0.0f;
-				int   n  = 0;
-				auto addNeighbor = [&](size_t nb)
-				{
-					float u = pUold[nb], v = pVold[nb];
-					if (!isnan(u) && !isnan(v))
-					{ su += u; sv += v; n++; }
-				};
-				addNeighbor(il); addNeighbor(ir);
-				addNeighbor(iu); addNeighbor(id);
-				if (n == 0) continue;
-
-				float ubar = su / n;
-				float vbar = sv / n;
-
-				float iy = pIy[ic], it = pIt[ic];
-				float P = ix*ubar + iy*vbar + it;
-				float D = alpha_sq + ix*ix + iy*iy;
-
-				FL.pFlowU[ic] = ubar - ix * (P / D);
-				FL.pFlowV[ic] = vbar - iy * (P / D);
 			}
 		}
+	}
+	// 偶数回の反復では最後の結果が old 側にあるので戻す
+	if ((nIter & 1) == 0)
+	{
+		memcpy(FL.pFlowU, pUold, total * sizeof(float));
+		memcpy(FL.pFlowV, pVold, total * sizeof(float));
 	}
 
 	_mm_free(pUold);

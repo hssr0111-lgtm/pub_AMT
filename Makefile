@@ -63,9 +63,12 @@ CXXFLAGS_WIN	:= -nologo -std:c++17 -arch:AVX512 -openmp -utf-8 \
 	-DBUILD_PROJ_DIR='$(DYNAMIC)/share/proj' \
 	-Isrc -Isrc_ext -I'$(STATIC)/include' -I'$(DYNAMIC)/include'
 
+# 静的版の zlib は、vcpkg の版によって名前が違う（新しい版は zs.lib）
+ZLIB_LIB	:= $(shell test -f '$(STATIC)/lib/zs.lib' && echo zs.lib || echo zlib.lib)
+
 # netcdf.lib は静的版もあるので、DLL 版をフルパスで指定する
 LDFLAGS_WIN	:= -libpath:'$(STATIC)/lib' -libpath:'$(DYNAMIC)/lib' -libpath:'$(LLVM)/lib' \
-	libomp.lib libpng16.lib zlib.lib blosc2.lib gdal.lib pcre2-8.lib '$(DYNAMIC)/lib/netcdf.lib' \
+	libomp.lib libpng16.lib $(ZLIB_LIB) blosc2.lib gdal.lib pcre2-8.lib '$(DYNAMIC)/lib/netcdf.lib' \
 	-manifest:no
 
 win-rel:	OPT := -O2

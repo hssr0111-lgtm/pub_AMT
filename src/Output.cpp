@@ -9,6 +9,7 @@
 #include <cmath>
 #include <immintrin.h>
 #include <omp.h>
+#include <memory>
 #include <vector>
 #include <gdal_priv.h>
 #include <png.h>
@@ -101,20 +102,21 @@ static void BlitLegendRow(uint8_t* row, int y, int rowWidth, const CHsImageLegen
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [クラス]	COutputPNG
 // [機能]	CHsOutputPNG の AMT派生。文字描画（CHsTextRenderer）と凡例画像（CHsImageLegend 最大2枚）の
-//			インポーズを overlayRow() で注入し、気温＋等温線マージPNGの横2倍行生成を buildRow8() で行う。
+//			インポーズを overlayRow() で注入し、気温＋等温線マージPNG（横2倍）と等温線PNGの行生成を buildRow8() で行う。
 // [備考]	AMTプロジェクト固有型への依存を本クラスへ閉じ込める（基底 CHsOutputPNG は非依存）。
-//			merge出力時は SetMergedParams() で行生成パラメータを設定後に SaveByBuilder8() を呼ぶ。
+//			merge出力時は SetMergedParams()、等温線出力時は SetContourParams() で行生成パラメータを設定してから保存する。
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 class COutputPNG : public CHsOutputPNG
 {
 private:
 	// オーバーレイ用---------------------------------------------------------------------------------
 	CHsTextRenderer*		m_pTR;				// 文字描画レンダラ（NULLで文字なし）
+	std::string				m_strText;			// インポーズする文字列（生成時の m_pTR->strText の写し）
 	const CHsImageLegend*	m_pILa;				// 凡例1（NULLでなし）
 	const CHsImageLegend*	m_pILb;				// 凡例2（NULLでなし）
 	// マージPNG行生成用（buildRow8）-----------------------------------------------------------------
 	const DataDEM*			m_pDEM;				// 陸海マスク参照用
-	const int16_t*			m_pSht;				// 左側:気温int16ソース
+	const int16_t*			m_pSht;				// 左側:気温int16ソース（NULLで等温線だけの画像）
 	const uint16_t*			m_pPacked;			// 右側:等温線境界マスク
 	int						m_nW;				// 片側可視幅
 	int						m_nWA;				// 片側行ストライド
@@ -139,7 +141,7 @@ protected:
 			int textBottom	= m_pTR->nImgFontPosY + m_pTR->nImgFontHeight + 4;
 			if (y >= textTop && y < textBottom)
 			{
-				m_pTR->renderTextRow(row, y, width, 254);
+				m_pTR->renderTextRow(row, y, width, m_strText, m_pTR->nImgFontPosX, m_pTR->nImgFontPosY, 254);
 			}
 		}
 		BlitLegendRow(row, y, width, m_pILa);
@@ -148,16 +150,29 @@ protected:
 
 	//-----------------------------------------------------------------------------------------------------------------
 	// [関数]	buildRow8
-	// [機能]	気温＋等温線マージPNGの横2倍1行（左:気温0-236/右:等温線237-252）を生成する。
+	// [機能]	気温＋等温線マージPNGの横2倍1行（左:気温0-236/右:等温線237-252）、
+	//			または等温線PNGの1行（閾値0～15）を生成する。
 	// [引数]	row		: 1行分の画素バッファ（ストライド = 2×m_nWA、可視幅 = 2×m_nW）
 	//			y		: 行Y座標
 	// [戻値]	なし
-	// [備考]	SetMergedParams() でパラメータ設定済みであること。
+	// [備考]	SetMergedParams() または SetContourParams() でパラメータ設定済みであること。
 	//			右側画像は左側の可視幅直後（m_nW）から詰めて配置し、行末にアライメント余白を置く。
 	//-----------------------------------------------------------------------------------------------------------------
 	void buildRow8(uint8_t* row, int y) override
 	{
 		const DataDEM& DEM = *m_pDEM;
+		// 等温線だけの画像-------------------------------------------------------------------------
+		if (!m_pSht)
+		{
+			const size_t	base	= (size_t)y * m_nWA;
+			for (int x = 0; x < m_nW; x++)
+			{
+				const uint16_t	bits	= m_pPacked[base + x];
+				row[x]	= !DEM.pSeaMask[base + x] ? 255 : bits ? (uint8_t)__builtin_ctz(bits) : 253;
+			}
+			return;
+		}
+		// 気温＋等温線の画像-----------------------------------------------------------------------
 		for (int x = 0; x < m_nW; x++)
 		{
 			const size_t idx = (size_t)y * m_nWA + x;
@@ -204,11 +219,12 @@ public:
 	//			pILa		: 凡例1（省略可）
 	//			pILb		: 凡例2（省略可）
 	// [戻値]	なし
-	// [備考]	マージPNG行生成パラメータは SetMergedParams() で別途設定する。
+	// [備考]	文字列は生成時の pTR->strText を写して持つ（複数枚を同時に作る時、画像ごとに違う日時を描くため）。
+	//			行生成パラメータは SetMergedParams() / SetContourParams() で別途設定する。
 	//-----------------------------------------------------------------------------------------------------------------
 	COutputPNG(int nPngMode, int nEngine, CHsTextRenderer* pTR,
 			   const CHsImageLegend* pILa = nullptr, const CHsImageLegend* pILb = nullptr)
-		: CHsOutputPNG(nPngMode, nEngine), m_pTR(pTR), m_pILa(pILa), m_pILb(pILb),
+		: CHsOutputPNG(nPngMode, nEngine), m_pTR(pTR), m_strText(pTR ? pTR->strText : std::string()), m_pILa(pILa), m_pILb(pILb),
 		  m_pDEM(nullptr), m_pSht(nullptr), m_pPacked(nullptr),
 		  m_nW(0), m_nWA(0), m_fTempScale(0.0f), m_fTempOffsetSht(0.0f)
 	{
@@ -237,6 +253,21 @@ public:
 		m_nWA			= nWA;
 		m_fTempScale	= fTempScale;
 		m_fTempOffsetSht = fTempOffsetSht;
+	}
+
+	//-----------------------------------------------------------------------------------------------------------------
+	// [関数]	SetContourParams
+	// [機能]	buildRow8（等温線PNGの行生成）に必要なパラメータを設定する。
+	// [引数]	pDEM			: 陸海マスク参照用DEM
+	//			pPacked			: 等温線境界マスク
+	//			nW				: 可視幅
+	//			nWA				: 行ストライド
+	// [戻値]	なし
+	// [備考]	保存の呼出前に設定すること。
+	//-----------------------------------------------------------------------------------------------------------------
+	void SetContourParams(const DataDEM* pDEM, const uint16_t* pPacked, int nW, int nWA)
+	{
+		SetMergedParams(pDEM, nullptr, pPacked, nW, nWA, 0.0f, 0.0f);
 	}
 };
 
@@ -1706,6 +1737,29 @@ void InitOutputProbText(const ConfigCore& CFG, const ConfigRun& RCFG)
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	GetProbCount
+// [機能]	1画素・1閾値の回数を返す
+// [引数]	PROB		: 確率マップ
+//			idx			: 画素インデックス
+//			nThr		: 有効閾値数
+//			c			: 閾値番号
+//			bAll		: true=全期間（pCountsA） / false=月次（pCountsM）
+//			bFromValid	: true=画素別の有効回数から引いた値（閾値以上の回数） / false=カウントそのもの
+// [戻値]	回数
+// [備考]	bFromValid=true は pValidM（全期間は pValidA）の確保時だけ指定できる
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static inline uint32_t GetProbCount(const ProbMap& PROB, size_t idx, int nThr, int c, bool bAll, bool bFromValid)
+{
+	const size_t	k		= idx * nThr + c;
+	const uint32_t	nCnt	= bAll ? PROB.pCountsA[k] : PROB.pCountsM[k];
+	if (!bFromValid)
+	{
+		return nCnt;
+	}
+	return (bAll ? PROB.pValidA[idx] : (uint32_t)PROB.pValidM[idx]) - nCnt;
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	CalcProbMonthStat
 // [機能]	月次確率マップ計算
 // [引数]	DEM		: DEMデータ
@@ -1717,12 +1771,11 @@ void InitOutputProbText(const ConfigCore& CFG, const ConfigRun& RCFG)
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 void CalcProbMonthStat(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG, int mode, int dir)
 {
-	// 使用バッファをdir引数で切り替えと実行チェック================================================
+	// dir引数による値の求め方の選択と実行チェック==================================================
 	// pCountsM/A 系は設定により未確保nullptrが正常。未確保なら対象出力なしとして戻る。
-	const uint16_t *pCM = (dir == 1 && AN.prob.pCountsM_hi) ? AN.prob.pCountsM_hi : AN.prob.pCountsM;
-	const uint32_t *pCA = (dir == 1 && AN.prob.pCountsA_hi) ? AN.prob.pCountsA_hi : AN.prob.pCountsA;
-	if (!pCM)					{	return;		}
-	if (mode > 0 && !pCA)		{	return;		}
+	const bool	bFromValid	= (dir == PROB_DIR_HI && AN.prob.pValidM);
+	if (!AN.prob.pCountsM)					{	return;		}
+	if (mode > 0 && !AN.prob.pCountsA)		{	return;		}
 
 	// 処理実体=====================================================================================
 	CHsCrono crST;
@@ -1766,7 +1819,7 @@ void CalcProbMonthStat(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG, 
 					{
 						continue;
 					}
-					val = (float)pCM[(size_t)idx * nThr + c] / (float)AN.prob.nValidM;
+					val = (float)GetProbCount(AN.prob, idx, nThr, c, false, bFromValid) / (float)AN.prob.nValidM;
 				}
 				else
 				{
@@ -1774,7 +1827,7 @@ void CalcProbMonthStat(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG, 
 					{
 						continue;
 					}
-					val = (float)pCA[(size_t)idx * nThr + c] / (float)AN.prob.nValidA;
+					val = (float)GetProbCount(AN.prob, idx, nThr, c, true, bFromValid) / (float)AN.prob.nValidA;
 				}
 
 				uint32_t areaBits = AN.area.pAreaMask ? AN.area.pAreaMask[idx] : 0;
@@ -1999,9 +2052,8 @@ void OutputProbImage(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG,
 
 	for (int di = 0; di < dirCount; di++)
 	{
-		// lo(di=0) or hi(di=1)のカウントバッファを選択
-		const uint16_t *pCM = (di == 1 && AN.prob.pCountsM_hi) ? AN.prob.pCountsM_hi : AN.prob.pCountsM;
-		const uint32_t *pCA = (di == 1 && AN.prob.pCountsA_hi) ? AN.prob.pCountsA_hi : AN.prob.pCountsA;
+		// lo(di=0)はカウントそのもの、hi(di=1)は画素別の有効回数から引いて求める
+		const bool	bFromValid	= (di == 1 && AN.prob.pValidM);
 		// DIR=1のみの場合はloバッファが閾値以上カウントを保持
 		const char *szDir = (CFG.anal.nAnalProb == 1) ? "lo" : (CFG.anal.nAnalProb == 2) ? "hi"
 																			   : (di == 0 ? "lo" : "hi");
@@ -2028,14 +2080,14 @@ void OutputProbImage(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG,
 					if (dt.month == 0)
 					{
 						pProb[idx] = (vldA_inv > 0.0f)
-											? (float)pCA[(size_t)idx * nThr + c] * vldA_inv
+											? (float)GetProbCount(AN.prob, idx, nThr, c, true, bFromValid) * vldA_inv
 											: -9999.0f;
 					}
 					// 月別
 					else
 					{
 						pProb[idx] = (vldM_inv > 0.0f)
-											? (float)pCM[(size_t)idx * nThr + c] * vldM_inv
+											? (float)GetProbCount(AN.prob, idx, nThr, c, false, bFromValid) * vldM_inv
 											: -9999.0f;
 					}
 				}
@@ -2170,7 +2222,8 @@ void InitOutputBoundCentroid(const ConfigCore& CFG, const ConfigRun& RCFG)
 // [関数]	OutputBoundCentroid
 // [機能]	各POIを含む気温境界面連結成分の重心を時別NetCDF出力する
 //			BFS（8近傍）でPOIピクセルから到達可能な全境界ピクセルを探索し重心を計算
-//			POIピクセルが境界でない場合はNaN出力
+//			POIの近く（nPoiSearchR以内）に境界がない場合は無効値を出力
+//			②は閾値ごとに並列化し、同じ連結成分に着いたPOIは計算済みの結果を使う
 // [引数]	DEM  : DEMデータ
 //			CFG  : ConfigCore（nAnalCentroid/nPoiSearchR/nCntThresholds参照）
 //			AN   : DataAnal（mBoundPacked/idx_order/pPoiVisit参照）
@@ -2197,7 +2250,7 @@ void OutputBoundCentroid(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG
 	const int		nSearchR	= CFG.poi.nPoiSearchR;
 	const int		nTargets	= 1 + AN.area.nPOIs;
 	uint16_t*		pPacked		= AN.ring.mBoundPacked[GetCurrentTempSlot(AN)];
-	uint8_t*		pVisit		= AN.area.pPoiVisit;
+	uint16_t*		pVisit		= AN.area.pPoiVisit;
 
 	// 8近傍オフセット（dx, dy）
 	static const int dx8[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
@@ -2315,93 +2368,127 @@ void OutputBoundCentroid(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG
 	}
 
 	// ② POI別BFS重心計算（閾値×POI）===========================================================
-	std::vector<int> bfsQueue;
-	bfsQueue.reserve(8192);
-
-	for (int p = 0; p < AN.area.nPOIs; p++)
+	// 始点（最も近い境界ピクセル）は、POIの周囲を1回走査して全閾値分を同時に探す-------------------
+	const int			nPOIs	= AN.area.nPOIs;
+	std::vector<int>	vSeed((size_t)nPOIs * THR_DEF_MAX, -1);
+	#pragma omp parallel for schedule(dynamic, 1)
+	for (int p = 0; p < nPOIs; p++)
 	{
-		const LocPoint& poi = AN.area.poiDefs[p];
+		const LocPoint&	poi	= AN.area.poiDefs[p];
 		if (poi.nPx < 0 || poi.nPy < 0)
 		{
 			continue;
 		}
+		int			nBest[THR_DEF_MAX];
+		for (int c = 0; c < THR_DEF_MAX; c++)
+		{
+			nBest[c] = INT_MAX;
+		}
+		const int	xs	= std::max(0, poi.nPx - nSearchR);
+		const int	xe	= std::min(nW - 1, poi.nPx + nSearchR);
+		const int	ys	= std::max(0, poi.nPy - nSearchR);
+		const int	ye	= std::min(nH - 1, poi.nPy + nSearchR);
+		for (int y = ys; y <= ye; y++)
+		{
+			const uint16_t*	pRow	= pPacked + (size_t)y * nWA;
+			for (int x = xs; x <= xe; x++)
+			{
+				uint32_t	b		= pRow[x];
+				while (b)
+				{
+					const int	c		= __builtin_ctz(b);
+					const int	nDistSq	= (x - poi.nPx) * (x - poi.nPx) + (y - poi.nPy) * (y - poi.nPy);
+					if (nDistSq < nBest[c])
+					{
+						nBest[c]								= nDistSq;
+						vSeed[(size_t)p * THR_DEF_MAX + c]	= y * nWA + x;
+					}
+					b &= b - 1;
+				}
+			}
+		}
+	}
 
-		const int x0 = poi.nPx;
-		const int y0 = poi.nPy;
-
+	// 閾値ごとに連結成分をたどる（訪問印は閾値ごとのビットなので、並列に処理できる）---------------
+	struct BoundComp
+	{
+		size_t	nBegin, nEnd;				// vQueue内の範囲
+		int64_t	nSumX, nSumY;
+		int		nMinX, nMaxX, nMinY, nMaxY;
+	};
+	#pragma omp parallel
+	{
+		std::vector<int>		vQueue;		// この閾値でたどった全ピクセル
+		std::vector<BoundComp>	vComp;		// この閾値の連結成分
+		#pragma omp for schedule(dynamic, 1)
 		for (int c = 0; c < nThr; c++)
 		{
-			const uint16_t mask = (uint16_t)(1u << c);
-
-			// 最近傍境界ピクセルを探索---------------------------------------------------------
-			int seedIdx		= -1;
-			int bestDistSq	= INT_MAX;
-			for (int dy = -nSearchR; dy <= nSearchR; dy++)
+			const uint16_t	mask	= (uint16_t)(1u << c);
+			vQueue.clear();
+			vComp.clear();
+			for (int p = 0; p < nPOIs; p++)
 			{
-				const int ny = y0 + dy;
-				if (ny < 0 || ny >= nH)							{ continue; }
-				for (int dx = -nSearchR; dx <= nSearchR; dx++)
+				const int	nSeed	= vSeed[(size_t)p * THR_DEF_MAX + c];
+				if (nSeed < 0)
 				{
-					const int nx = x0 + dx;
-					if (nx < 0 || nx >= nW)						{ continue; }
-					if (!(pPacked[ny * nWA + nx] & mask))		{ continue; }
-					const int distSq = dx * dx + dy * dy;
-					if (distSq < bestDistSq)
+					continue;
+				}
+				int	k	= -1;
+				if (__atomic_load_n(&pVisit[nSeed], __ATOMIC_RELAXED) & mask)
+				{
+					// 計算済みの連結成分に着いた場合は、その結果を使う-----------------------------
+					for (k = (int)vComp.size() - 1; k > 0; k--)
 					{
-						bestDistSq	= distSq;
-						seedIdx		= ny * nWA + nx;
+						const auto	itEnd	= vQueue.begin() + vComp[k].nEnd;
+						if (std::find(vQueue.begin() + vComp[k].nBegin, itEnd, nSeed) != itEnd)
+						{
+							break;
+						}
 					}
 				}
-			}
-
-			if (seedIdx < 0)
-			{
-				continue;
-			}
-
-			// BFS（8近傍）で連結成分を全列挙--------------------------------------------------
-			bfsQueue.clear();
-			bfsQueue.push_back(seedIdx);
-			pVisit[seedIdx] = 1;
-
-			int64_t	sumX = 0;
-			int64_t	sumY = 0;
-			int		cnt  = 0;
-			int		minX = INT_MAX;
-			int		maxX = -1;
-			int		minY = INT_MAX;
-			int		maxY = -1;
-
-			for (int qi = 0; qi < (int)bfsQueue.size(); qi++)
-			{
-				const int idx = bfsQueue[qi];
-				const int cx  = idx % nWA;
-				const int cy  = idx / nWA;
-				sumX += cx;
-				sumY += cy;
-				cnt++;
-				if (cx < minX)	{	minX = cx;	}
-				if (cx > maxX)	{	maxX = cx;	}
-				if (cy < minY)	{	minY = cy;	}
-				if (cy > maxY)	{	maxY = cy;	}
-				for (int d = 0; d < 8; d++)
+				else
 				{
-					const int nx = cx + dx8[d];
-					const int ny = cy + dy8[d];
-					if (nx < 0 || nx >= nW || ny < 0 || ny >= nH)	{ continue; }
-					const int nIdx = ny * nWA + nx;
-					if (pVisit[nIdx] || !(pPacked[nIdx] & mask))	{ continue; }
-					pVisit[nIdx] = 1;
-					bfsQueue.push_back(nIdx);
+					// BFS（8近傍）で連結成分を全列挙-----------------------------------------------
+					BoundComp	C	= { vQueue.size(), 0, 0, 0, INT_MAX, -1, INT_MAX, -1 };
+					vQueue.push_back(nSeed);
+					__atomic_fetch_or(&pVisit[nSeed], mask, __ATOMIC_RELAXED);
+					for (size_t qi = C.nBegin; qi < vQueue.size(); qi++)
+					{
+						const int	idx	= vQueue[qi];
+						const int	cy	= idx / nWA;
+						const int	cx	= idx - cy * nWA;
+						C.nSumX	+= cx;
+						C.nSumY	+= cy;
+						C.nMinX	= std::min(C.nMinX, cx);
+						C.nMaxX	= std::max(C.nMaxX, cx);
+						C.nMinY	= std::min(C.nMinY, cy);
+						C.nMaxY	= std::max(C.nMaxY, cy);
+						for (int d = 0; d < 8; d++)
+						{
+							const int	nx		= cx + dx8[d];
+							const int	ny		= cy + dy8[d];
+							if (nx < 0 || nx >= nW || ny < 0 || ny >= nH)	{ continue; }
+							const int	nIdx	= ny * nWA + nx;
+							if (!(pPacked[nIdx] & mask) || (__atomic_load_n(&pVisit[nIdx], __ATOMIC_RELAXED) & mask))
+							{
+								continue;
+							}
+							__atomic_fetch_or(&pVisit[nIdx], mask, __ATOMIC_RELAXED);
+							vQueue.push_back(nIdx);
+						}
+					}
+					C.nEnd	= vQueue.size();
+					k		= (int)vComp.size();
+					vComp.push_back(C);
 				}
+				const BoundComp&	C	= vComp[k];
+				SetCentroidNC(c, p + 1, C.nSumX, C.nSumY, (uint32_t)(C.nEnd - C.nBegin), C.nMinX, C.nMaxX, C.nMinY, C.nMaxY);
 			}
-			// 訪問済みリセット（フルmemset不要）
-			for (int idx : bfsQueue)
+			// 訪問済みリセット（フルmemset不要）---------------------------------------------------
+			for (int idx : vQueue)
 			{
-				pVisit[idx] = 0;
+				__atomic_fetch_and(&pVisit[idx], (uint16_t)~mask, __ATOMIC_RELAXED);
 			}
-
-			SetCentroidNC(c, p + 1, sumX, sumY, (uint32_t)cnt, minX, maxX, minY, maxY);
 		}
 	}
 
@@ -2411,6 +2498,113 @@ void OutputBoundCentroid(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG
 			ncMinX, ncMaxX, ncMinY, ncMaxY, ncW, ncH, ncValid);
 	// 事後処理=====================================================================================
 	g_TML.SetData(PROC_TM_OutputBoundCentroid, crST.msec());
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	GetStepImageCount
+// [機能]	このステップで作る時別PNGの枚数を返す
+// [引数]	AN			: 解析バッファ（multi参照）
+//			CFG			: 共通設定（PNG出力エンジン参照）
+//			bUseMask	: true=境界マスクも使う画像
+// [戻値]	0:作成済み（バッチの先頭でまとめて作った）、1:この時刻だけ、2以上:バッチの全時刻分
+// [備考]	複数時刻並列処理では、バッチの先頭で全時刻の気温（集計が有効なら境界マスクも）がそろっている。
+//			まとめて作ると、画像の間でスレッドを分け合えるので速い。
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static int GetStepImageCount(const DataAnal& AN, const ConfigCore& CFG, bool bUseMask)
+{
+	const MultiPool&	MP	= AN.multi;
+	if (CFG.png.nCfgPNG_Engine != PNG_ENGINE_PARALLEL || MP.nBatchPos < 0 || (bUseMask && !MP.IsActive()))
+	{
+		return 1;
+	}
+	return (MP.nBatchPos == 0) ? MP.nBatchN : 0;
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [構造体]	StepImages
+// [機能]	時別PNGの1ステップ分（1枚またはバッチの全時刻分）。保存が終わるまで画像ごとの設定を保持する
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+struct StepImages
+{
+	int				nCount;							// 枚数
+	ConvMatrixParam	vConv[SHTEMP_SLOTS_MAX];		// 変換条件（気温PNGだけで使用）
+	CHsString		vFile[SHTEMP_SLOTS_MAX];		// 出力ファイル名
+	PngSaveJob		vJob[SHTEMP_SLOTS_MAX];			// 保存内容
+	std::unique_ptr<COutputPNG>	vPNG[SHTEMP_SLOTS_MAX];	// 文字・凡例の描画と行生成
+};
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	PrepareStepImages
+// [機能]	時別PNGのファイル名・日時の文字列・描画オブジェクトを、作る枚数だけ準備する
+// [引数]	IMG			: [out] 準備する画像
+//			nCount		: 枚数（GetStepImageCountの戻値）
+//			CFG			: 共通設定
+//			dt			: 現在日時（1枚目の日時。2枚目以降は1時間ずつ進む）
+//			szDir		: 出力フォルダー名（年のフォルダーの上）
+//			szPrefix	: ファイル名の識別子
+//			pILa/pILb	: 凡例（NULL可）
+// [戻値]	なし
+// [備考]	行生成元（vJob[].SRC）は呼出側で設定する
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static void PrepareStepImages(StepImages& IMG, int nCount, const ConfigCore& CFG, const DateTime& dt,
+							  const char* szDir, const char* szPrefix, const CHsImageLegend* pILa, const CHsImageLegend* pILb)
+{
+	OutputContext&	CTX		= g_OUT;
+	DateTime		dtImg	= dt;
+	IMG.nCount	= nCount;
+	for (int n = 0; n < nCount; n++)
+	{
+		CHsString	strPath, strText;
+		strPath = MakeYearDir(CFG, szDir, dtImg.year);
+		IMG.vFile[n].Format("%s" HS_SEP "%s_%s_%04d%02d%02d_%02d.png",
+			strPath.GetBuffer(), CFG.path.szFileKey, szPrefix,
+			dtImg.year, dtImg.month, dtImg.day, dtImg.hour);
+		// インポーズ文字列（日時）
+		strText.Format("%04d/%02d/%02d %02d:00", dtImg.year, dtImg.month, dtImg.day, dtImg.hour);
+		CTX.TR.strText	= strText.ToStdString();
+		IMG.vPNG[n].reset(new COutputPNG(PNG_MODE, CFG.png.nCfgPNG_Engine, &CTX.TR, pILa, pILb));
+		IMG.vJob[n].pPNG	= IMG.vPNG[n].get();
+		IMG.vJob[n].pszPath	= IMG.vFile[n].GetBuffer();
+		IMG.vJob[n].nResult	= -1;
+		DateTimeAdvance(&dtImg);
+	}
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	GetStepImageSlot
+// [機能]	n枚目の画像が使う、mShtTemp/mBoundPackedのスロット番号を返す
+// [引数]	AN	: 解析バッファ
+//			n	: 画像の番号（0=現在の時刻）
+// [戻値]	スロット番号
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static int GetStepImageSlot(const DataAnal& AN, int n)
+{
+	return (n == 0) ? GetCurrentTempSlot(AN) : AN.multi.batchSlots[n];
+}
+
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	SaveStepImages
+// [機能]	準備済みの時別PNGをまとめて保存し、結果をログに出す
+// [引数]	IMG		: 準備済みの画像
+//			CFG		: 共通設定
+//			szFunc	: ログに出す関数名
+//			crST	: 呼出側の計測開始時刻
+// [戻値]	なし
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static void SaveStepImages(StepImages& IMG, const ConfigCore& CFG, const char* szFunc, CHsCrono& crST)
+{
+	CHsOutputPNG::SaveMulti8(IMG.vJob, IMG.nCount);
+	for (int n = 0; n < IMG.nCount; n++)
+	{
+		if (IMG.vJob[n].nResult < 0)
+		{
+			PRINTF("%s: PNG failed %s\n", szFunc, IMG.vFile[n].GetBuffer());
+		}
+		else if (CFG.log.nOutLog_Time > 0)
+		{
+			PRINTF("%s(%s) : %.3f msec./%d files\n", szFunc, IMG.vFile[n].GetBuffer(), crST.msec(), IMG.nCount);
+		}
+	}
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -2436,72 +2630,24 @@ void OutputBoundContourPNG(const DataDEM& DEM, const DataAnal& AN,
 	if (CFG.png.nOutPNG_Cont < 1)		{	return;		}
 	if (CFG.png.nOutPNG_Temp != 1)		{	return;		}
 	if (!AN.ring.mBoundPacked[0])		{	return;		}
-
+	const int		nCount	= GetStepImageCount(AN, CFG, true);
+	if (nCount < 1)						{	return;		}
 
 	// 実装本体=====================================================================================
 	CHsCrono crST;
 	crST.Reset();
 
-	const int		nW		= DEM.nWidth;
-	const int		nH		= DEM.nHeight;
-	const int		nWA		= DEM.nAlignedWidth;
-	const int		nThr	= CFG.threshold.nCntThresholds;
-
-	// インポーズ文字列生成-------------------------------------------------------------------------
-	CHsString	strImpText;
-	strImpText.Format("%04d/%02d/%02d %02d:00", dt.year, dt.month, dt.day, dt.hour);
-	CTX.TR.strText	= strImpText.ToStdString();
-
-	// pBuf確保・インデックスバッファ生成（境界マスクをカラーインデックスに変換）===================
-	uint8_t*		pBuf	= (uint8_t*)_mm_malloc((size_t)nWA * nH * sizeof(uint8_t), 64);
-	if (!pBuf)
-	{
-		PRINTF("Memory Allocate Failed in OutputBoundContourPNG()\n");
-		return;
-	}
-
-	#pragma omp parallel for schedule(static)
-	for (int y = 0; y < nH; y++)
-	{
-		const uint16_t* pPacked = AN.ring.mBoundPacked[GetCurrentTempSlot(AN)];
-		for (int x = 0; x < nW; x++)
-		{
-			const size_t idx = (size_t)y * nWA + x;
-			if (!DEM.pSeaMask[idx])
-			{
-				pBuf[idx] = 255;
-				continue;
-			}
-			const uint16_t bits = pPacked[idx];
-			pBuf[idx]	= bits ? (uint8_t)__builtin_ctz(bits) : 253;
-		}
-		for (int x = nW; x < nWA; x++)
-		{
-			pBuf[(size_t)y * nWA + x] = 255;
-		}
-	}
-
-	// 出力=========================================================================================
-	CHsString strPath, strFile;
-	strPath = MakeYearDir(CFG, "ContourPNG", dt.year);
-	strFile.Format("%s" HS_SEP "%s_bound_ctr_%04d%02d%02d_%02d.png",
-		strPath.GetBuffer(), CFG.path.szFileKey,
-		dt.year, dt.month, dt.day, dt.hour);
 	// パレットPNG出力（g_IsothermPAL使用、文字＋等温線凡例IL3をインポーズ）-------------------------
+	StepImages	IMG;
+	PrepareStepImages(IMG, nCount, CFG, dt, "ContourPNG", "bound_ctr", &CTX.IL3, nullptr);
+	for (int n = 0; n < nCount; n++)
 	{
-		COutputPNG	pngCtr(PNG_MODE, CFG.png.nCfgPNG_Engine, &CTX.TR, &CTX.IL3);
-		if (pngCtr.SaveIndexed8(strFile.GetBuffer(), pBuf, nW, nH, nWA, g_IsothermPAL) < 0)
-		{
-			PRINTF("OutputBoundContourPNG: failed %s\n", strFile.GetBuffer());
-		}
-		else if (CFG.log.nOutLog_Time > 0)
-		{
-			PRINTF("OutputBoundContourPNG: %s\n", strFile.GetBuffer());
-		}
+		IMG.vPNG[n]->SetContourParams(&DEM, AN.ring.mBoundPacked[GetStepImageSlot(AN, n)], DEM.nWidth, DEM.nAlignedWidth);
+		IMG.vJob[n].SRC	= { DEM.nWidth, DEM.nHeight, DEM.nAlignedWidth, g_IsothermPAL, nullptr, nullptr };
 	}
+	SaveStepImages(IMG, CFG, "OutputBoundContourPNG", crST);
 
 	// 事後処理=====================================================================================
-	_mm_free(pBuf);
 	g_TML.SetData(PROC_TM_OutputBoundContourPNG, crST.msec());
 }
 
@@ -2528,6 +2674,8 @@ void OutputMergedTempContourPNG(const DataDEM& DEM, const DataAnal& AN,
 	if (CFG.png.nOutPNG_Temp != 2)	{	return;		}
 	if (!AN.ring.mBoundPacked[0])	{	return;		}
 	if (!AN.ring.mShtTemp[0])		{	return;		}
+	const int	nCount		= GetStepImageCount(AN, CFG, true);
+	if (nCount < 1)					{	return;		}
 
 	// 実装本体=====================================================================================
 	CHsCrono crST;
@@ -2537,7 +2685,6 @@ void OutputMergedTempContourPNG(const DataDEM& DEM, const DataAnal& AN,
 	const int	nH			= DEM.nHeight;
 	const int	nWA			= DEM.nAlignedWidth;
 	const int	nWide		= nWA * 2;			// 横2倍（左:気温 / 右:等温線）
-	const int	nIdxImg		= GetCurrentTempSlot(AN);
 
 	// 気温→インデックス変換係数（0～236にマップ）=================================================
 	const float fTempMin	= (float)CFG.png.nCfgPNG_TempMin;
@@ -2547,31 +2694,16 @@ void OutputMergedTempContourPNG(const DataDEM& DEM, const DataAnal& AN,
 								: 0.0f;
 	const float fTempOffsetSht = fTempMin * HSS_GRD_FAC_TEMP;
 
-	// インポーズ文字列=============================================================================
-	CHsString strImpText;
-	strImpText.Format("%04d/%02d/%02d %02d:00", dt.year, dt.month, dt.day, dt.hour);
-	CTX.TR.strText = strImpText.ToStdString();
-
 	// 横2倍（左=気温/右=等温線）PNG出力。行生成は COutputPNG::buildRow8、文字＋凡例IL1/IL3 は overlayRow で適用
-	COutputPNG	pngMerged(PNG_MODE, CFG.png.nCfgPNG_Engine, &CTX.TR, &CTX.IL1, &CTX.IL3);
-	pngMerged.SetMergedParams(&DEM, AN.ring.mShtTemp[nIdxImg], AN.ring.mBoundPacked[nIdxImg],
-							  nW, nWA, fTempScale, fTempOffsetSht);
-
-	CHsString strPath, strFile;
-
-	// A: 高度補正あり → TempContourPNG ===========================================================
-	strPath = MakeYearDir(CFG, "TempContourPNG", dt.year);
-	strFile.Format("%s" HS_SEP "%s_tempctr_%04d%02d%02d_%02d.png",
-		strPath.GetBuffer(), CFG.path.szFileKey,
-		dt.year, dt.month, dt.day, dt.hour);
-	if (pngMerged.SaveByBuilder8(strFile.GetBuffer(), nW * 2, nH, nWide, g_MergedPAL) < 0)
+	StepImages	IMG;
+	PrepareStepImages(IMG, nCount, CFG, dt, "TempContourPNG", "tempctr", &CTX.IL1, &CTX.IL3);
+	for (int n = 0; n < nCount; n++)
 	{
-		PRINTF("OutputMergedTempContourPNG: failed %s\n", strFile.GetBuffer());
+		const int	nSlot	= GetStepImageSlot(AN, n);
+		IMG.vPNG[n]->SetMergedParams(&DEM, AN.ring.mShtTemp[nSlot], AN.ring.mBoundPacked[nSlot], nW, nWA, fTempScale, fTempOffsetSht);
+		IMG.vJob[n].SRC	= { nW * 2, nH, nWide, g_MergedPAL, nullptr, nullptr };
 	}
-	else if (CFG.log.nOutLog_Time > 0)
-	{
-		PRINTF("OutputMergedTempContourPNG(%s) : %.3f msec.\n", strFile.GetBuffer(), crST.msec());
-	}
+	SaveStepImages(IMG, CFG, "OutputMergedTempContourPNG", crST);
 
 	// 事後処理=====================================================================================
 	g_TML.SetData(PROC_TM_OutputMergedContourPNG, crST.msec());
@@ -2600,6 +2732,8 @@ void OutputTempDistPNG(const DataDEM& DEM, const DataAnal& AN,
 	// nOutPNG_Temp==1: 気温分布のみ or 等温線と別出力
 	if (CFG.png.nOutPNG_Temp != 1)	{	return;		}
 	if (!AN.ring.mShtTemp[0])		{	return;		}
+	const int		nCount	= GetStepImageCount(AN, CFG, false);
+	if (nCount < 1)					{	return;		}
 
 	// 実装本体=====================================================================================
 	CHsCrono crST;
@@ -2610,9 +2744,6 @@ void OutputTempDistPNG(const DataDEM& DEM, const DataAnal& AN,
 	const int		nAW		= DEM.nAlignedWidth;
 
 	// A面（高度補正あり）気温分布PNG出力
-	const int16_t*	pSrc	= AN.ring.mShtTemp[GetCurrentTempSlot(AN)];
-	const char*		szDir	= "TempPNG";
-	const char*		szPfx	= "temp";
 	const float		fMin	= (float)CFG.png.nCfgPNG_TempMin;
 	const float		fMax	= (float)CFG.png.nCfgPNG_TempMax;
 
@@ -2623,7 +2754,6 @@ void OutputTempDistPNG(const DataDEM& DEM, const DataAnal& AN,
 	CM.nHeight				= nH;
 	CM.nAlignedWidth		= nAW;
 	CM.nSrcType				= CM_SRC_INT16_SCALED;			// int16(×HSS_GRD_FAC_TEMP)スケール済ソース
-	CM.pShtSrcData			= const_cast<int16_t*>(pSrc);
 	CM.fShtFacTemp			= 1.0f / HSS_GRD_FAC_TEMP;		// int16→気温[℃]変換係数
 	CM.fScale				= 250.0f / (fMax - fMin);		// 線形スケール（251～254:未使用、255:無効値）
 	CM.fOffset				= fMin;							// 減算オフセット：(v-fMin)*fScale で 0-255に線形マップ
@@ -2633,27 +2763,17 @@ void OutputTempDistPNG(const DataDEM& DEM, const DataAnal& AN,
 	CM.nInvVal				= 255;							// 無効→インデックス255
 	CM.nUseSIMD				= CFG.png.nCfgPNG_UseSIMD;				// PNG SIMD切替（VER.0.4.6.174、2-5対応）
 
-	// パス生成・出力-------------------------------------------------------------------------------
-	CHsString strPath, strFile;
-	strPath = MakeYearDir(CFG, szDir, dt.year);
-	strFile.Format("%s" HS_SEP "%s_%s_%04d%02d%02d_%02d.png",
-			strPath.GetBuffer(), CFG.path.szFileKey, szPfx,
-			dt.year, dt.month, dt.day, dt.hour);
-
-	// インポーズ文字列生成-------------------------------------------------------------------------
-	CHsString	strImpText;
-	strImpText.Format("%04d/%02d/%02d %02d:00", dt.year, dt.month, dt.day, dt.hour);
-	CTX.TR.strText	= strImpText.ToStdString();
 	// 出力-----------------------------------------------------------------------------------------
-	COutputPNG	pngTemp(PNG_MODE, CFG.png.nCfgPNG_Engine, &CTX.TR, &CTX.IL1);
-	if (pngTemp.Save8(strFile, CM, g_PseudoPAL) < 0)
+	StepImages	IMG;
+	PrepareStepImages(IMG, nCount, CFG, dt, "TempPNG", "temp", &CTX.IL1, nullptr);
+	for (int n = 0; n < nCount; n++)
 	{
-		PRINTF("OutputTempDistPNG: PNG failed %s\n", strFile.GetBuffer());
+		IMG.vConv[n]				= CM;
+		IMG.vConv[n].pShtSrcData	= AN.ring.mShtTemp[GetStepImageSlot(AN, n)];
+		IMG.vJob[n].SRC				= { nW, nH, nW, g_PseudoPAL, &IMG.vConv[n], nullptr };
 	}
-	else if (CFG.log.nOutLog_Time > 0)
-	{
-		PRINTF("OutputTempDistPNG(%s) : %.3f msec.\n", strFile.GetBuffer(), crST.msec());
-	}
+	SaveStepImages(IMG, CFG, "OutputTempDistPNG", crST);
+
 	// 事後処理=====================================================================================
 	g_TML.SetData(PROC_TM_OutputTempDistPNG, crST.msec());
 }
@@ -3283,15 +3403,19 @@ static int ReportNetCDFWriteError(const char* pszType, CNetCDFWriteStatus& Statu
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	FlushAllTextOut
 // [機能]	全テキスト出力用グローバル定義クラスのフラッシュ
-// [引数]	なし
+// [引数]	nHistMode	: 時別ヒストグラムNetCDFの書き方（NcHistFlushMode）
 // [戻値]	0:段階4対象NetCDFのflush成功、-1:一つ以上失敗
-// [備考]	TXTとログは従来どおりflushする。戻値へ反映するのは5つのNetCDFだけ
+// [備考]	TXTとログは従来どおりflushする。戻値へ反映するのは5つのNetCDFだけ。
+//			時別ヒストグラムは1か月分で約100MBあり圧縮に時間がかかるので、NC_HIST_FLUSH_ASYNC では別スレッドに任せて
+//			すぐ戻る。その失敗は、次に本関数を呼んだ時に報告する（走行の最後は必ず NC_HIST_FLUSH_SYNC で呼ぶ）
 // [作成]	2026/04/04	渡辺　裕朗
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-int FlushAllTextOut()
+int FlushAllTextOut(NcHistFlushMode nHistMode)
 {
 	OutputContext&	CTX		= g_OUT;
 	int				nResult	= 0;
+	// 前回任せた時別ヒストグラムの書出しが終わるまで待つ
+	CTX.ncTempHistHr.WaitAsync();
 	for (int i=0; i<TOUT_MAX_CNT; i++)
 	{
 		CTX.aTOUT[i].Flush();
@@ -3310,7 +3434,7 @@ int FlushAllTextOut()
 	{
 		nResult = -1;
 	}
-	if (!CTX.ncTempHistHr.Flush())
+	if (nHistMode == NC_HIST_FLUSH_SYNC && !CTX.ncTempHistHr.Flush())
 	{
 		nResult = -1;
 	}
@@ -3338,6 +3462,11 @@ int FlushAllTextOut()
 	if (ReportNetCDFWriteError("bound_centroid", CTX.ncBoundCentroid, CTX.ncBoundCentroid.GetFileName()) < 0)
 	{
 		nResult = -1;
+	}
+	// ほかのNetCDFを書き終えてから、時別ヒストグラムの書出しを別スレッドで始める
+	if (nHistMode == NC_HIST_FLUSH_ASYNC)
+	{
+		CTX.ncTempHistHr.FlushAsync();
 	}
 	return nResult;
 }

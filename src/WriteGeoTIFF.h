@@ -44,6 +44,7 @@ static char** _MakeTiffOptionsFloatSmall()
 	opts = CSLSetNameValue(opts, "COMPRESS",  "DEFLATE");
 	opts = CSLSetNameValue(opts, "PREDICTOR",  "2");
 	opts = CSLSetNameValue(opts, "TILED",     "NO");
+	opts = CSLSetNameValue(opts, "NUM_THREADS", "ALL_CPUS");		// 圧縮を並列化
 	return opts;
 }
 
@@ -61,6 +62,7 @@ static char** _MakeTiffOptionsIntSmall()
 //@HW2026/03/29		opts = CSLSetNameValue(opts, "ZSTD_LEVEL", "9");
 	opts = CSLSetNameValue(opts, "PREDICTOR",  "2");
 	opts = CSLSetNameValue(opts, "TILED",     "NO");
+	opts = CSLSetNameValue(opts, "NUM_THREADS", "ALL_CPUS");		// 圧縮を並列化
 	return opts;
 }
 
@@ -76,6 +78,7 @@ static char** _MakeTiffOptionsFloatBig(int nBlockSize = 256)
 	opts = CSLSetNameValue(opts, "COMPRESS",  "DEFLATE");
 	opts = CSLSetNameValue(opts, "PREDICTOR",  "2");
 	opts = CSLSetNameValue(opts, "TILED",     "YES");
+	opts = CSLSetNameValue(opts, "NUM_THREADS", "ALL_CPUS");		// 圧縮を並列化
 	char buf[16];
 	sprintf(buf, "%d", nBlockSize);
 	opts = CSLSetNameValue(opts, "BLOCKXSIZE", buf);
@@ -97,6 +100,7 @@ static char** _MakeTiffOptionsIntBig(int nBlockSize = 256)
 //@HW2026/03/29		opts = CSLSetNameValue(opts, "COMPRESS",   "ZSTD");
 //@HW2026/03/29		opts = CSLSetNameValue(opts, "ZSTD_LEVEL", "9");
 	opts = CSLSetNameValue(opts, "TILED",     "YES");
+	opts = CSLSetNameValue(opts, "NUM_THREADS", "ALL_CPUS");		// 圧縮を並列化
 	char buf[16];
 	sprintf(buf, "%d", nBlockSize);
 	opts = CSLSetNameValue(opts, "BLOCKXSIZE", buf);
@@ -472,6 +476,7 @@ inline int WriteTIFF_Vector(const char* pszPath, const DataDEM& DEM, DataFlow& F
 	char** opts = nullptr;
 	opts = CSLSetNameValue(opts, "COMPRESS", "DEFLATE");
 	opts = CSLAddNameValue(opts, "ZLEVEL",   "4");
+	opts = CSLSetNameValue(opts, "NUM_THREADS", "ALL_CPUS");		// 圧縮を並列化
 
 	GDALDataset* poDS = poDriver->Create(szTiffPath, outW, outH, 2, GDT_Float32, opts);
 	CSLDestroy(opts);

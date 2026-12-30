@@ -589,7 +589,8 @@ static void RunOneMonthInterpolateStep(const RunStepRefs& REF, RunStepState& ST)
 				REF.AN.multi.nBatchN++;
 			}
 			TemperatureInterpolationMulti(REF.DEM, REF.AMD, REF.AN, REF.CFG.C, REF.AN.multi.batchSlots, REF.AN.multi.nBatchN);
-			REF.AN.multi.nBatchNext = ST.s + REF.AN.multi.nBatchN;
+			REF.AN.multi.nBatchNext	= ST.s + REF.AN.multi.nBatchN;
+			REF.AN.multi.nBatchPos	= 0;
 			// CalcBoundaryMaskAndCollectMultiは「N ステップの近傍参照が L3 に乗り切らない」ため遅い
 			// L3キャッシュのサイズによっては効果がある可能性があるのでコードは残す
 			// バッチ先頭: Multi版で N ステップ分一括処理（集計または境界マスク生成が必要な場合）
@@ -603,10 +604,14 @@ static void RunOneMonthInterpolateStep(const RunStepRefs& REF, RunStepState& ST)
 				REF.AN.multi.Deactivate();
 			}
 		}
-		else if (REF.AN.multi.IsActive())
+		else
 		{
 			// バッチ内の 2 ステップ目以降: プール参照のみ、再計算不要
-			REF.AN.multi.Advance();
+			REF.AN.multi.nBatchPos++;
+			if (REF.AN.multi.IsActive())
+			{
+				REF.AN.multi.Advance();
+			}
 		}
 		// USE_CalcBoundaryMaskAndCollectMulti=0 時: 毎ステップ CalcBoundaryMaskAndCollect
 		if (USE_CalcBoundaryMaskAndCollectMulti == 0 && bNeedStepAggregation)
@@ -846,7 +851,7 @@ static int RunOneMonth(
 	// 後処理=======================================================================================
 	// RunOneMonth内で追加された対象NCをflushし成否を返す。月末統計・確率出力と、その出力後の
 	// NC flushは呼出元のFlushMonthが担当する------------------------------------------------------
-	const int nFlushResult = FlushAllTextOut();
+	const int nFlushResult = FlushAllTextOut(NC_HIST_FLUSH_SKIP);	// 時別ヒストグラムはFlushMonthが書く
 	PRINTF("End of RunOneMonth : %.3fsec.(Init:%.3fsec., %.2fmsec./step)\n",
 				crALL.sec(),
 				init_time_msec / 1000,
@@ -2814,7 +2819,7 @@ int main(int argc, char *argv[])
 {
 	// ログ設定=====================================================================================
 	// teeを使っていなくても、ログファイルに同時出力するようにする
-	char szVER[] = "VER.0.5.0.0";
+	char szVER[] = "VER.0.5.1.0";
 	g_LF.Open(argv[0], "log");
 	PRINTF("%s\n",szVER);
 

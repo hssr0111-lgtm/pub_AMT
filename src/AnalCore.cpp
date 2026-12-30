@@ -1203,8 +1203,8 @@ void FreeAnal(DataAnal& AN)
 	// 確率マップ集計バッファ-----------------------------------------------------------------------
 	if (AN.prob.pCountsA)				{	_mm_free(AN.prob.pCountsA);				}
 	if (AN.prob.pCountsM)				{	_mm_free(AN.prob.pCountsM);				}
-	if (AN.prob.pCountsA_hi)			{	_mm_free(AN.prob.pCountsA_hi);			}	// DIR=2時のみ確保
-	if (AN.prob.pCountsM_hi)			{	_mm_free(AN.prob.pCountsM_hi);			}	// DIR=2時のみ確保
+	if (AN.prob.pValidA)				{	_mm_free(AN.prob.pValidA);				}	// nAnalProb=3時のみ確保
+	if (AN.prob.pValidM)				{	_mm_free(AN.prob.pValidM);				}	// nAnalProb=3時のみ確保
 	if (AN.stats.pTempHistBuf && AN.stats.pTempHistBuf != AN.stats.aTempHistBuf)
 										{	_mm_free(AN.stats.pTempHistBuf);		}	// 時別（中央値用）
 	if (AN.stats.pTHistHourBuf)			{	_mm_free(AN.stats.pTHistHourBuf);		}	// 時別（出力用）
@@ -1773,17 +1773,17 @@ static int InitAnalProb(const DataDEM& DEM, ProbMap& PROB, const ConfigCore& CFG
 		PROB.nValidA = 0;
 		memset(PROB.pCountsM, 0, nTPix * sizeof(uint16_t));
 		// pCountsM/pCountsA バッファ運用ルール（nAnalProb別）-------------------------------------
-		//   nAnalProb=1 (閾値以下のみ): pCountsM/pCountsA を lo 用途で使用、hi 側は未確保（NULL）
-		//   nAnalProb=2 (閾値以上のみ): pCountsM/pCountsA を hi 用途で兼用、_hi 側は未確保（NULL）
-		//   nAnalProb=3 (両方)        : pCountsM/pCountsA = lo, pCountsM_hi/pCountsA_hi = hi
+		//   nAnalProb=1 (閾値以下のみ): pCountsM/pCountsA を lo 用途で使用
+		//   nAnalProb=2 (閾値以上のみ): pCountsM/pCountsA を hi 用途で兼用
+		//   nAnalProb=3 (両方)        : pCountsM/pCountsA = lo, hi = 画素別の有効回数（pValidM/pValidA）－ lo
 		//   nAnalProb=0              : pCountsM系は未確保（NULL）が正常、確率系処理は早期return
 		// 集計ロジック側で nAnalProb を判定し書き込み先を切り替える設計のため、
 		// バッファとモードの組合せは設計上常に整合する。出力時の nAnalProb 分岐は[OutputProbText/Image]参照
-		// DIR=3時のみhi側も確保-------------------------------------------------------------------
+		// 両方の時のみ、画素別の有効回数も確保-----------------------------------------------------
 		if (CFG.anal.nAnalProb == 3)
 		{
-			ANAL_ALLOC(PROB.pCountsM_hi, uint16_t, nTPix);
-			memset(PROB.pCountsM_hi, 0, nTPix * sizeof(uint16_t));
+			ANAL_ALLOC(PROB.pValidM, uint16_t, nPix);
+			memset(PROB.pValidM, 0, nPix * sizeof(uint16_t));
 		}
 		// 全期間集計バッファ（PROB_ANNUAL=1時のみ確保）--------------------------------------------
 		if (CFG.anal.nProbAnnual > 0)
@@ -1792,22 +1792,22 @@ static int InitAnalProb(const DataDEM& DEM, ProbMap& PROB, const ConfigCore& CFG
 			memset(PROB.pCountsA, 0, nTPix * sizeof(uint32_t));
 			if (CFG.anal.nAnalProb == 3)
 			{
-				ANAL_ALLOC(PROB.pCountsA_hi, uint32_t, nTPix);
-				memset(PROB.pCountsA_hi, 0, nTPix * sizeof(uint32_t));
+				ANAL_ALLOC(PROB.pValidA, uint32_t, nPix);
+				memset(PROB.pValidA, 0, nPix * sizeof(uint32_t));
 			}
 		}
 		// nAnalProb は引数 CFG.anal.nAnalProb で参照（pCFG 二重参照は VER.0.4.6.413 で廃止）
 		size_t memMB = (nTPix * sizeof(uint16_t)) / (1024 * 1024);
 		if (CFG.anal.nAnalProb == 3)
 		{
-			memMB += nTPix * sizeof(uint16_t) / (1024 * 1024);
+			memMB += nPix * sizeof(uint16_t) / (1024 * 1024);
 		}
 		if (CFG.anal.nProbAnnual > 0)
 		{
 			memMB += nTPix * sizeof(uint32_t) / (1024 * 1024);
 			if (CFG.anal.nAnalProb == 3)
 			{
-				memMB += nTPix * sizeof(uint32_t) / (1024 * 1024);
+				memMB += nPix * sizeof(uint32_t) / (1024 * 1024);
 			}
 		}
 		PRINTF("ProbMap buffer allocated: %zu MB (MODE=%d, ANNUAL=%d)\n", memMB, CFG.anal.nAnalProb, CFG.anal.nProbAnnual);
@@ -1876,8 +1876,8 @@ static int InitAnalPoi(const DataDEM& DEM, AreaStats& AREA, const ConfigCore& CF
 	AREA.pPoiVisit = nullptr;
 	if (CFG.anal.nAnalCentroid > 0 && CFG.poi.nPOIs > 0)
 	{
-		ANAL_ALLOC(AREA.pPoiVisit, uint8_t, DEM.total_allocated_pix);
-		memset(AREA.pPoiVisit, 0, DEM.total_allocated_pix * sizeof(uint8_t));
+		ANAL_ALLOC(AREA.pPoiVisit, uint16_t, DEM.total_allocated_pix);
+		memset(AREA.pPoiVisit, 0, DEM.total_allocated_pix * sizeof(uint16_t));
 	}
 	// POIピクセル座標算出（DEMグリッドから経緯度→ピクセル変換）===================================
 	for (int i = 0; i < CFG.poi.nPOIs; i++)
@@ -1942,10 +1942,10 @@ static void PrintInitAnalMemSummary(const DataDEM& DEM, const DataAnal& AN, cons
 		const size_t	sht_mb	= total * 4 * nS / (1024*1024);
 		const size_t	area_mb	= AN.area.pAreaMask  ? (total * 4 / (1024*1024)) : 0;
 		const size_t N			= (size_t)CFG.threshold.nCntThresholds;
-		const int	 dir2		= (CFG.anal.nAnalProb == 3) ? 2 : 1;
+		const size_t NV			= N + ((CFG.anal.nAnalProb == 3) ? 1 : 0);		// 両方の時は画素別の有効回数の分を足す
 		const size_t prob_mb	= AN.prob.pCountsM
-			? (N * total * sizeof(uint16_t) * dir2) / (1024*1024)
-			+ (AN.prob.pCountsA ? (N * total * sizeof(uint32_t) * dir2) / (1024*1024) : 0)
+			? (NV * total * sizeof(uint16_t)) / (1024*1024)
+			+ (AN.prob.pCountsA ? (NV * total * sizeof(uint32_t)) / (1024*1024) : 0)
 			: 0;
 		const size_t total_mb	= dem_mb + anal_mb + nbr_mb + sht_mb + area_mb + prob_mb;
 		PRINTF("--- Memory Summary (InitAnal) ---\n");
@@ -2195,108 +2195,141 @@ static void AddAreaPolygon(AreaPolyData& poly, OGRPolygon* poPoly)
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	LoadAreaShpPolygons（1エリア）
-// [機能]	SHPファイルから1エリア分のポリゴンを読み込む（フィールド値一致のみ採用）
-// [引数]	ai		: エリアインデックス（ログ用）
-//			a		: エリア定義（SHPパス/フィールド名/値）
-//			poly	: [out] 読込先ポリゴンデータ
+// [関数]	AddAreaGeometry
+// [機能]	OGRジオメトリ（ポリゴン／マルチポリゴン）をAreaPolyDataへ追加
+// [引数]	poly	: 追加先ポリゴンデータ
+//			poGeom	: OGRジオメトリ（NULL可）
 // [戻値]	なし
-// [備考]	open失敗・layer無し・指定フィールド無し・一致リング0件はWARNING
+// [備考]	ポリゴン以外の形状は無視する
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-static void LoadAreaShpPolygons(int ai, const AreaDef& a, AreaPolyData& poly)
+static void AddAreaGeometry(AreaPolyData& poly, OGRGeometry* poGeom)
 {
-	GDALDataset* poDS = (GDALDataset*)GDALOpenEx(
-		a.szShpPath, GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr);
-	if (!poDS)
+	if (!poGeom)
 	{
-		PRINTF("WARNING: BuildAreaMask[%d:%s]: SHP open failed: %s\n",
-			   ai, a.szName, a.szShpPath);
 		return;
 	}
+	const OGRwkbGeometryType	gtype	= wkbFlatten(poGeom->getGeometryType());
+	if (gtype == wkbPolygon)
+	{
+		AddAreaPolygon(poly, (OGRPolygon*)poGeom);
+	}
+	else if (gtype == wkbMultiPolygon)
+	{
+		OGRMultiPolygon*	mp	= (OGRMultiPolygon*)poGeom;
+		for (int gi = 0; gi < mp->getNumGeometries(); gi++)
+		{
+			AddAreaPolygon(poly, (OGRPolygon*)mp->getGeometryRef(gi));
+		}
+	}
+}
 
-	OGRLayer* poLayer = poDS->GetLayer(0);
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+// [関数]	LoadAreaShpFile
+// [機能]	1つのSHPファイルを1回だけ走査し、そのファイルを使う全エリアのポリゴンを読み込む（フィールド値一致のみ採用）
+// [引数]	CFG			: 共通設定（areaDefs参照）
+//			vArea		: このファイルを使うエリアのインデックス（1個以上、同じSHPパス）
+//			shpPolys	: [out] エリア別ポリゴンデータ配列 [nAreas]
+// [戻値]	なし
+// [備考]	open失敗・layer無し・指定フィールド無し・一致リング0件は、エリアごとにWARNING
+//+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+static void LoadAreaShpFile(const ConfigCore& CFG, const std::vector<int>& vArea, std::vector<AreaPolyData>& shpPolys)
+{
+	const char*		szPath	= CFG.area.areaDefs[vArea[0]].szShpPath;
+	GDALDataset*	poDS	= (GDALDataset*)GDALOpenEx(szPath, GDAL_OF_VECTOR | GDAL_OF_READONLY, nullptr, nullptr, nullptr);
+	OGRLayer*		poLayer	= poDS ? poDS->GetLayer(0) : nullptr;
 	if (!poLayer)
 	{
-		PRINTF("WARNING: BuildAreaMask[%d:%s]: SHP layer 0 not found: %s\n",
-			   ai, a.szName, a.szShpPath);
-		GDALClose(poDS);
+		for (int ai : vArea)
+		{
+			PRINTF(poDS ? "WARNING: BuildAreaMask[%d:%s]: SHP layer 0 not found: %s\n"
+						: "WARNING: BuildAreaMask[%d:%s]: SHP open failed: %s\n",
+				   ai, CFG.area.areaDefs[ai].szName, szPath);
+		}
+		if (poDS)
+		{
+			GDALClose(poDS);
+		}
 		return;
 	}
 	poLayer->ResetReading();
 
-	int nFldIdx = -1;
-	if (a.szFieldName[0])
+	// エリアごとのフィールド番号（-1:条件なし＝全件採用）==========================================
+	std::vector<int>	vLoad;		// 読込対象のエリア
+	std::vector<int>	vField;		// vLoadと同順のフィールド番号
+	for (int ai : vArea)
 	{
-		nFldIdx = poLayer->GetLayerDefn()->GetFieldIndex(a.szFieldName);
-		if (nFldIdx < 0)
+		const AreaDef&	a		= CFG.area.areaDefs[ai];
+		int				nFldIdx	= -1;
+		if (a.szFieldName[0])
 		{
-			PRINTF("WARNING: BuildAreaMask[%d:%s]: field '%s' not found: %s\n",
-				   ai, a.szName, a.szFieldName, a.szShpPath);
-			GDALClose(poDS);
-			return;
-		}
-	}
-
-	OGRFeature* poFeat;
-	while ((poFeat = poLayer->GetNextFeature()) != nullptr)
-	{
-		if (nFldIdx >= 0 && a.szFieldValue[0])
-		{
-			const char* fval = poFeat->GetFieldAsString(nFldIdx);
-			if (!MatchFieldValue(fval, a.szFieldValue))
+			nFldIdx = poLayer->GetLayerDefn()->GetFieldIndex(a.szFieldName);
+			if (nFldIdx < 0)
 			{
-				OGRFeature::DestroyFeature(poFeat);
+				PRINTF("WARNING: BuildAreaMask[%d:%s]: field '%s' not found: %s\n",
+					   ai, a.szName, a.szFieldName, szPath);
 				continue;
 			}
 		}
+		vLoad.push_back(ai);
+		vField.push_back(a.szFieldValue[0] ? nFldIdx : -1);
+	}
 
-		OGRGeometry* poGeom = poFeat->GetGeometryRef();
-		if (poGeom)
+	// 全図形を1回だけ走査し、一致するエリアへ振り分ける============================================
+	OGRFeature*	poFeat;
+	while (!vLoad.empty() && (poFeat = poLayer->GetNextFeature()) != nullptr)
+	{
+		for (size_t k = 0; k < vLoad.size(); k++)
 		{
-			OGRwkbGeometryType gtype = wkbFlatten(poGeom->getGeometryType());
-			if (gtype == wkbPolygon)
+			const AreaDef&	a	= CFG.area.areaDefs[vLoad[k]];
+			if (vField[k] < 0 || MatchFieldValue(poFeat->GetFieldAsString(vField[k]), a.szFieldValue))
 			{
-				AddAreaPolygon(poly, (OGRPolygon*)poGeom);
-			}
-			else if (gtype == wkbMultiPolygon)
-			{
-				OGRMultiPolygon* mp = (OGRMultiPolygon*)poGeom;
-				for (int gi = 0; gi < mp->getNumGeometries(); gi++)
-				{
-					AddAreaPolygon(poly, (OGRPolygon*)mp->getGeometryRef(gi));
-				}
+				AddAreaGeometry(shpPolys[vLoad[k]], poFeat->GetGeometryRef());
 			}
 		}
 		OGRFeature::DestroyFeature(poFeat);
 	}
 	GDALClose(poDS);
 
-	PRINTF("BuildAreaMask[%d] SHP '%s': %zu rings loaded\n",
-		ai, a.szShpPath, poly.rings.size());
-	if (poly.rings.empty())
+	for (int ai : vLoad)
 	{
-		PRINTF("WARNING: BuildAreaMask[%d:%s]: no polygon rings matched: %s field=%s value=%s\n",
-			   ai, a.szName, a.szShpPath, a.szFieldName, a.szFieldValue);
+		const AreaDef&	a	= CFG.area.areaDefs[ai];
+		PRINTF("BuildAreaMask[%d] SHP '%s': %zu rings loaded\n",
+			ai, a.szShpPath, shpPolys[ai].rings.size());
+		if (shpPolys[ai].rings.empty())
+		{
+			PRINTF("WARNING: BuildAreaMask[%d:%s]: no polygon rings matched: %s field=%s value=%s\n",
+				   ai, a.szName, a.szShpPath, a.szFieldName, a.szFieldValue);
+		}
 	}
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// [関数]	LoadAreaShpPolygons（全エリア）
+// [関数]	LoadAreaShpPolygons
 // [機能]	全SHPエリア（nType==1）のポリゴンを読み込む
-// [引数]	CFG		: 共通設定（areaDefs参照）
+// [引数]	CFG			: 共通設定（areaDefs参照）
 //			shpPolys	: [out] エリア別ポリゴンデータ配列 [nAreas]
 // [戻値]	なし
+// [備考]	同じSHPを使うエリアはまとめて、1つのファイルを1回だけ読む
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 static void LoadAreaShpPolygons(const ConfigCore& CFG, std::vector<AreaPolyData>& shpPolys)
 {
+	std::vector<char>	vDone(CFG.area.nAreas, 0);
 	for (int ai = 0; ai < CFG.area.nAreas; ai++)
 	{
-		const AreaDef& a = CFG.area.areaDefs[ai];
-		if (a.nType != 1)
+		if (CFG.area.areaDefs[ai].nType != 1 || vDone[ai])
 		{
 			continue;
 		}
-		LoadAreaShpPolygons(ai, a, shpPolys[ai]);
+		std::vector<int>	vArea;
+		for (int k = ai; k < CFG.area.nAreas; k++)
+		{
+			if (CFG.area.areaDefs[k].nType == 1 && strcmp(CFG.area.areaDefs[k].szShpPath, CFG.area.areaDefs[ai].szShpPath) == 0)
+			{
+				vArea.push_back(k);
+				vDone[k] = 1;
+			}
+		}
+		LoadAreaShpFile(CFG, vArea, shpPolys);
 	}
 }
 
@@ -2528,7 +2561,7 @@ void BuildAreaMask(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG)
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // [関数]	CalcAreaStat
 // [機能]  エリア別・閾値別 統計を1ステップ分集計
-//		   - 境界点数（BOUND）: bit c が立っているピクセル数
+//		   - 境界の有無（BOUND）: bit c が立っているピクセルがあるか
 //		   - 面積（T<thr）:    areaCnt（InterpolationMain/CalcBoundaryMaskAndCollectで集計済）から取得
 //		   - VANISH/APPEAR:   prev_exist_bitsと比較
 // [引数]  DEM     : DEMデータ
@@ -2563,7 +2596,7 @@ void CalcAreaStat(const DataDEM& DEM, DataAnal& AN, const DateTime& dtCurDT, con
 	const int		nBits	= CFG.threshold.nCntThresholds;
 	const int		nLand	= AN.nLandCount;
 
-	uint32_t boundCnt[OBTAIN_AREA][THR_DEF_MAX] = {};
+	uint16_t boundBits[OBTAIN_AREA]				= {};	// 境界がある閾値のビット
 	uint32_t missCnt[OBTAIN_AREA]				= {};	// 欠測ピクセル数
 	// areaCntはInterpolationMainで集計済み（pAreaCntBuf参照）
 	// Multi並列モード時はサブステップ対応プールを参照
@@ -2571,52 +2604,36 @@ void CalcAreaStat(const DataDEM& DEM, DataAnal& AN, const DateTime& dtCurDT, con
 		? AN.multi.pMultiAreaCntPool + (size_t)AN.multi.SubStep() * OBTAIN_AREA * THR_DEF_MAX
 		: AN.area.pAreaCntBuf;	// [OBTAIN_AREA × 16]
 
-	// pLandToFull使用で海スキップ不要、boundCntのみ集計（areaCntはInterpolationMain集計済み）=
-	#pragma omp parallel
+	// 境界の有無と欠測数。複数時刻並列処理では CalcBoundaryMaskAndCollectMulti が集計済み=========
+	if (AN.multi.IsActive() && AN.multi.bAreaBitsReady)
 	{
-		uint32_t tlBoundCnt[OBTAIN_AREA][THR_DEF_MAX] = {};
-		uint32_t tlMissCnt[OBTAIN_AREA]				  = {};
-
-		#pragma omp for schedule(static)
-		for (int i = 0; i < nLand; i++)
+		memcpy(boundBits, AN.multi.aBoundBits[AN.multi.SubStep()], sizeof(boundBits));
+		memcpy(missCnt,   AN.multi.aMissCnt[AN.multi.SubStep()],   sizeof(missCnt));
+	}
+	else
+	{
+		#pragma omp parallel
 		{
-			const uint16_t boundBits = pPacked[AN.pLandToFull[i]];
-			if (pSht[AN.pLandToFull[i]] == (int16_t)INT16_MIN)
-			{
-				tlMissCnt[AREA_DEF_MAX]++;
-				uint32_t mb = AN.area.pAreaMask ? AN.area.pAreaMask[AN.pLandToFull[i]] : 0;
-				while (mb)
-				{
-					tlMissCnt[__builtin_ctz(mb)]++;
-					mb &= mb - 1;
-				}
-				continue;
-			}
-			if (!boundBits) { continue; }
+			uint16_t tlBoundBits[OBTAIN_AREA]	= {};
+			uint32_t tlMissCnt[OBTAIN_AREA]		= {};
 
-			const uint32_t areaBits = AN.area.pAreaMask ? AN.area.pAreaMask[AN.pLandToFull[i]] : 0;
-			uint16_t bb = boundBits;
-			while (bb)
+			#pragma omp for schedule(static)
+			for (int i = 0; i < nLand; i++)
 			{
-				const int c = __builtin_ctz(bb);
-				tlBoundCnt[AREA_DEF_MAX][c]++;
-				uint32_t ab = areaBits;
-				while (ab)
+				const size_t	idx		= AN.pLandToFull[i];
+				const bool		bMiss	= (pSht[idx] == (int16_t)INT16_MIN);
+				if (!bMiss && !pPacked[idx])
 				{
-					tlBoundCnt[__builtin_ctz(ab)][c]++;
-					ab &= ab - 1;
+					continue;
 				}
-				bb &= bb - 1;
+				AddAreaBits(tlBoundBits, tlMissCnt, AN.area.pAreaMask ? AN.area.pAreaMask[idx] : 0, pPacked[idx], bMiss);
 			}
-		}
-		#pragma omp critical
-		{
-			for (int ai = 0; ai < OBTAIN_AREA; ai++)
+			#pragma omp critical
 			{
-				missCnt[ai] += tlMissCnt[ai];
-				for (int c = 0; c < nBits; c++)
+				for (int ai = 0; ai < OBTAIN_AREA; ai++)
 				{
-					boundCnt[ai][c] += tlBoundCnt[ai][c];
+					boundBits[ai]	|= tlBoundBits[ai];
+					missCnt[ai]		+= tlMissCnt[ai];
 				}
 			}
 		}
@@ -2636,7 +2653,7 @@ void CalcAreaStat(const DataDEM& DEM, DataAnal& AN, const DateTime& dtCurDT, con
 				uint16_t	cur_exist_bits	= 0;
 				for (int c = 0; c < nBits; c++)
 				{
-					if (boundCnt[ai][c] > 0)
+					if ((boundBits[ai] >> c) & 1)
 					{
 						st.exist_h[c]++;
 						cur_exist_bits |= (uint16_t)(1 << c);
@@ -2819,16 +2836,13 @@ void FlushProvMonthToAccum(const DataDEM& DEM, DataAnal& AN, const ConfigCore& C
 		}
 	}
 
-	// hi側バッファ転送（DIR=2時かつANNUAL=1時のみ）===============================================
-	if (AN.prob.pCountsM_hi && AN.prob.pCountsA_hi)
+	// 画素別の有効回数 pValidM → pValidA に加算（nAnalProb=3かつANNUAL=1時のみ）=================
+	if (AN.prob.pValidM && AN.prob.pValidA)
 	{
 		#pragma omp parallel for schedule(static)
-		for (size_t i = 0; i < nTPix; i += 16)
+		for (size_t i = 0; i < nPix; i++)
 		{
-			__m512i		vA		= _mm512_loadu_si512((__m512i *)&AN.prob.pCountsA_hi[i]);
-			__m256i		vM		= _mm256_loadu_si256((__m256i *)&AN.prob.pCountsM_hi[i]);
-			__m512i		vM32	= _mm512_cvtepu16_epi32(vM);
-			_mm512_storeu_si512((__m512i *)&AN.prob.pCountsA_hi[i], _mm512_add_epi32(vA, vM32));
+			AN.prob.pValidA[i] += AN.prob.pValidM[i];
 		}
 	}
 
@@ -2838,12 +2852,12 @@ void FlushProvMonthToAccum(const DataDEM& DEM, DataAnal& AN, const ConfigCore& C
 	// 月次バッファリセット=========================================================================
 	memset(AN.prob.pCountsM, 0, nTPix * sizeof(uint16_t));
 	AN.prob.nValidM = 0;
-	if (AN.prob.pCountsM_hi)
+	if (AN.prob.pValidM)
 	{
-		memset(AN.prob.pCountsM_hi, 0, nTPix * sizeof(uint16_t));
+		memset(AN.prob.pValidM, 0, nPix * sizeof(uint16_t));
 	}
 
-		// 事後処理===================================================================================
+	// 事後処理===================================================================================
 	PRINTF(" : %.3f msec.\n", crST.msec());
 }
 
@@ -3135,7 +3149,8 @@ static void FlushMonthProbability(const DataDEM& DEM, DataAnal& AN, const Config
 // [戻値]	0:段階4対象NetCDFのflush成功、-1:一つ以上失敗
 // [備考]	順序制約: Hist→Stat→Resetの順で出力し、全期間領域は保持する。
 //			各 Output*/Calc* は関数先頭で実行判定するため無条件呼出でよい（nAreas/pCountsM 等は関数側判定）。
-//			戻値へ反映するのはFlushAllTextOutが扱う5つのNetCDFだけ
+//			戻値へ反映するのはFlushAllTextOutが扱う5つのNetCDFだけ。時別ヒストグラムの書出しは別スレッドで行い、
+//			その失敗は次のFlushAllTextOut（翌月、または走行の最後）で報告する
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 int FlushMonth(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG,
 	const DateTime& dtMonth, const DateTime& dtPrev, ProbImageMode nProbImageMode)
@@ -3144,7 +3159,7 @@ int FlushMonth(const DataDEM& DEM, DataAnal& AN, const ConfigCore& CFG,
 	FlushMonthTemperature(AN, CFG, dtMonth, dtPrev);
 	FlushMonthProbability(DEM, AN, CFG, dtMonth, nProbImageMode);
 	g_TML.Flush();
-	return FlushAllTextOut();
+	return FlushAllTextOut(NC_HIST_FLUSH_ASYNC);
 }
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

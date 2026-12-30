@@ -87,6 +87,7 @@ Visual Studio の OpenMP ランタイム `libomp140.x86_64.dll` も使う。Visu
 
 | 症状 | 対処 |
 |---|---|
+| `could not open 'zlib.lib'` | 新しい vcpkg では `zs.lib` という名前。どちらも自動で選ぶので、`installed/x64-windows-static/lib` にあるかを確かめる |
 | `make: command not found` | GNU make を入れて、ターミナルを開き直す |
 | `clang-cl not found` | Visual Studio インストーラーで「Windows 用 C++ Clang ツール」を加える。場所が違うときは `LLVM_ROOT` を指定する |
 | `libraries not found` | 1章の `vcpkg install` を行う。場所が違うときは `VCPKG_ROOT` を指定する |
@@ -287,11 +288,11 @@ def day_record(station, year, month, day, temps):
 
 市区町村ごとに集計するときだけ要る。[国土数値情報](https://nlftp.mlit.go.jp/ksj/)の「行政区域データ」（N03）のシェープファイルを使う。
 
-全国版をそのまま使うと、区域の数だけ全国のファイルを調べるので、起動が遅い。使う地方だけを切り出す。北海道（市区町村コードが `01` で始まる）の例:
+全国版をそのまま使える。ファイルを小さくしたいときは、使う地方だけを切り出す。北海道（市区町村コードが `01` で始まる）の例:
 
 ```bash
 ogr2ogr -lco ENCODING=UTF-8 -where "N03_007 LIKE '01%'" \
   C:/AMT/GIS/N03_hokkaido.shp C:/AMT/GIS/N03-20250101.shp
 ```
 
-32の区域を読む時間は、全国版で31秒、切り出したもので4秒だった。集計の結果は同じになる。
+北海道の32の区域を作る時間は、全国版でも切り出したものでも約2秒だった。集計の結果は同じになる。
