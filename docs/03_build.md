@@ -37,11 +37,14 @@ Git Bash で、このリポジトリのフォルダーから実行する。
 
 ```bash
 make win-rel                    # 配布用。出力は bin_win/amt.exe
+make win-dev                    # テスト用。win-rel と同じオプションで、出力は bin_win/amt_dev.exe
 make win-dbg                    # デバッグ用（最適化なし、デバッグ情報つき）。出力は bin_win/debug/amt.exe
 make run CFG=my.cfg             # win-rel を作り、DLL の場所を PATH に加えて実行する
 make clean                      # 中間ファイル（build/）を消す。実行ファイルは残る
 make                            # 使い方を表示する
 ```
+
+ソースを直したときは、`win-dev` で作って試すと、使っている `amt.exe` を残したまま結果や速さを比べられる。
 
 Visual Studio の開発者用プロンプトは要らない。
 
@@ -111,6 +114,7 @@ Linux の端末からは、次のようにする。
 
 ```bash
 make linux-rel                  # 出力は bin_linux/amt
+make linux-dev                  # テスト用。linux-rel と同じオプションで、出力は bin_linux/amt_dev
 make linux-dbg                  # デバッグ用。出力は bin_linux/debug/amt
 make linux-rel CXX_LINUX=g++    # g++ で作る
 make run CFG=my.cfg             # linux-rel を作って実行する
@@ -118,7 +122,7 @@ make run CFG=my.cfg             # linux-rel を作って実行する
 
 コンパイラを替えるときは、先に `make clean` で中間ファイルを消す。
 
-`linux-rel` と `linux-dbg` は、Windows の Git Bash からも実行できる。WSL の中で同じ Makefile を呼ぶ。使う WSL の名前は `WSL_DISTRO` で変えられる。Windows での `make run` は、Windows 版を実行する。
+`linux-rel`、`linux-dev`、`linux-dbg` は、Windows の Git Bash からも実行できる。WSL の中で同じ Makefile を呼ぶ。使う WSL の名前は `WSL_DISTRO` で変えられる。Windows での `make run` は、Windows 版を実行する。
 
 ### 設定ファイルの違い
 
@@ -255,7 +259,7 @@ gdalinfo -stats C:/AMT/DEM/hokkaidou_250m.tif
 | 2 | int32 | 観測所番号 |
 | 6 | int16 | 種別（1: 雨量だけ、4: 4要素） |
 | 8 | int16 × 3 | 年、月、日 |
-| 14 | 8バイト × 24 | 0時から23時の時別値 |
+| 14 | 8バイト × 24 | 1時から24時の時別値 |
 | 206 | int16 × 17 | 日別値。AMT は使わない |
 | 240 | 16バイト | 予備 |
 
@@ -263,13 +267,15 @@ gdalinfo -stats C:/AMT/DEM/hokkaidou_250m.tif
 
 | 位置 | 型 | 内容 | 欠測 |
 |---:|---|---|---:|
-| 0 | int16 | 降水量 [0.1mm] | 32767 |
+| 0 | int16 | 降水量 [1mm] | 32767 |
 | 2 | uint8 | 風向（16方位） | 255 |
 | 3 | uint8 | 風速 [m/s] | 255 |
 | 4 | int16 | 日照時間 [0.1時間] | 32767 |
 | 6 | int16 | **気温 [0.1℃]** | 32767 |
 
-AMT が使うのは気温だけなので、ほかは欠測の値でよい。気象庁の24時は、翌日の0時として入れる。
+AMT が使うのは気温だけなので、ほかは欠測の値でよい。時別値は、気象庁の1時を先頭に、24時を末尾に入れる。24時が翌日の0時と書かれているデータ（気象庁の CSV など）は、前の日の末尾に入れる。
+
+AMT は先頭の値を0時、末尾の値を23時として扱う。そのため、設定と出力の時刻は、観測の時刻より1時間早い（AMT の0時は、観測の1時）。
 
 Python で作る例:
 
@@ -277,7 +283,7 @@ Python で作る例:
 import struct
 
 def day_record(station, year, month, day, temps):
-    """temps は0時から23時の気温[℃]。欠測は None"""
+    """temps は1時から24時の気温[℃]。欠測は None"""
     rec = struct.pack("<hihhhh", 256, station, 4, year, month, day)
     for t in temps:
         rec += struct.pack("<hBBhh", 32767, 255, 255, 32767, 32767 if t is None else round(t * 10))

@@ -70,11 +70,12 @@ Git Bash で実行する。必要なものは[構築方法の1章](docs/03_build
 
 ```bash
 make win-rel          # 出力は bin_win/amt.exe
+make win-dev          # テスト用。win-rel と同じ最適化で、出力は bin_win/amt_dev.exe
 make win-dbg          # デバッグ用。出力は bin_win/debug/amt.exe
 make win-rel VCPKG_ROOT=D:/vcpkg      # 場所を変えるとき
 ```
 
-Linux では `make linux-rel`、`make linux-dbg` を使う。出力は `bin_linux/`。Windows の Git Bash から実行すると、WSL の中でビルドする（[Linux でビルドする](docs/03_build.md#3-linux-でビルドする)）。
+Linux では `make linux-rel`、`make linux-dev`、`make linux-dbg` を使う。出力は `bin_linux/`。Windows の Git Bash から実行すると、WSL の中でビルドする（[Linux でビルドする](docs/03_build.md#3-linux-でビルドする)）。
 
 ## 問い合わせと変更の提案
 

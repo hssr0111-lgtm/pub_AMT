@@ -2,7 +2,7 @@
 #	装置		:	AMT 気温メッシュ解析（ビルド定義）
 #	ファイル名	:	Makefile
 #	目的		:	Git Bash から、Windows 版と Linux 版をビルドする入口（GNU make）
-#	使い方		:	make win-rel | win-dbg | linux-rel | linux-dbg
+#	使い方		:	make win-rel | win-dev | win-dbg | linux-rel | linux-dev | linux-dbg
 #					パスは make の引数か、同じ場所の local.mk（git 管理外）で変えられる
 #					例: make win-rel VCPKG_ROOT=D:/vcpkg
 #	作成		:	2026/12/29	渡辺　裕朗
@@ -13,8 +13,8 @@ JOBS		?= 8
 WSL_DISTRO	?= Ubuntu
 CFG			?= my.cfg
 
-WIN			:= win-rel win-dbg
-LINUX		:= linux-rel linux-dbg
+WIN			:= win-rel win-dev win-dbg
+LINUX		:= linux-rel linux-dev linux-dbg
 
 SRCS		:= amt AnalConfig AnalCore Output OutputRaster Interpolation OpticalFlow Nifsq8 HsOutputPNG
 
@@ -25,6 +25,7 @@ SRCS		:= amt AnalConfig AnalCore Output OutputRaster Interpolation OpticalFlow N
 help:
 	@echo "make win-rel | win-dbg       build for Windows (bin_win/, bin_win/debug/)"
 	@echo "make linux-rel | linux-dbg   build for Linux, in WSL on Windows (bin_linux/, bin_linux/debug/)"
+	@echo "make win-dev | linux-dev     same options as rel, for testing (bin_win/amt_dev.exe, bin_linux/amt_dev)"
 	@echo "make run CFG=my.cfg         build the release version and run it"
 	@echo "make clean                   delete object files in build/"
 	@echo "paths: VCPKG_ROOT=C:/vcpkg  LLVM_ROOT=(auto: Visual Studio)  JOBS=8  WSL_DISTRO=Ubuntu"
@@ -71,13 +72,15 @@ LDFLAGS_WIN	:= -libpath:'$(STATIC)/lib' -libpath:'$(DYNAMIC)/lib' -libpath:'$(LL
 	libomp.lib libpng16.lib $(ZLIB_LIB) blosc2.lib gdal.lib pcre2-8.lib '$(DYNAMIC)/lib/netcdf.lib' \
 	-manifest:no
 
-win-rel:	OPT := -O2
-win-rel:	LDOPT :=
+# win-dev は win-rel と同じオプションで、出力先だけを変える（使用中の amt.exe を上書きせずにテストする）
+win-rel win-dev:	OPT := -O2
+win-rel win-dev:	LDOPT :=
 # CRT とライブラリは Release と同じものを使う（最適化を切り、デバッグ情報を付けるだけ）
 win-dbg:	OPT := -Od -Z7
 win-dbg:	LDOPT := -debug
 
 win-rel:	bin_win/amt.exe
+win-dev:	bin_win/amt_dev.exe
 win-dbg:	bin_win/debug/amt.exe
 
 # 引数: 1=構成名 2=実行ファイル
@@ -98,6 +101,7 @@ $(2): $(SRCS:%=build/$(1)/%.obj) build/$(1)/amt.res
 -include $(SRCS:%=build/$(1)/%.d)
 endef
 $(eval $(call WIN_RULES,win-rel,bin_win/amt.exe))
+$(eval $(call WIN_RULES,win-dev,bin_win/amt_dev.exe))
 $(eval $(call WIN_RULES,win-dbg,bin_win/debug/amt.exe))
 
 # Windows 版の make は日本語の引数を壊すので、表示は英語にする
@@ -125,10 +129,11 @@ PKGS		:= gdal netcdf blosc2 libpng zlib libpcre2-8
 CXXFLAGS_LINUX	= -std=c++17 -march=x86-64-v4 -fopenmp -Isrc -Isrc_ext $(shell pkg-config --cflags $(PKGS))
 LDFLAGS_LINUX	= -fopenmp $(shell pkg-config --libs $(PKGS))
 
-linux-rel:	OPT := -O2
+linux-rel linux-dev:	OPT := -O2
 linux-dbg:	OPT := -O0 -g
 
 linux-rel:	bin_linux/amt
+linux-dev:	bin_linux/amt_dev
 linux-dbg:	bin_linux/debug/amt
 
 define LINUX_RULES
@@ -144,6 +149,7 @@ $(2): $(SRCS:%=build/$(1)/%.o)
 -include $(SRCS:%=build/$(1)/%.d)
 endef
 $(eval $(call LINUX_RULES,linux-rel,bin_linux/amt))
+$(eval $(call LINUX_RULES,linux-dev,bin_linux/amt_dev))
 $(eval $(call LINUX_RULES,linux-dbg,bin_linux/debug/amt))
 
 check-linux:
